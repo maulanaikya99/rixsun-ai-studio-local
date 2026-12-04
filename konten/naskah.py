@@ -51,11 +51,11 @@ Rules:
   in the REFERENCE above. If the reference does not cover something, explain the point in general terms instead.
 - "label": short on-screen keyword the viewer reads (a year or topic word), max 3 words. Never a script-section name
   such as Hook, Intro, Pembuka, Penutup, Pertanyaan, Kesimpulan, CTA or Outro.
-- "gambar": an English prompt matching the requested visual style ({gaya_instruksi}), 30-65 words: clear subject, expressive pose/action, environment details, lighting, composition.
+- "gambar": an English prompt matching the requested visual style ({{gaya_instruksi}}), 30-65 words: clear subject, expressive pose/action, environment details, lighting, composition.
   No text, no letters, no logos, no brand names. Screens, signs and documents show only clean UI icons or abstract visuals, never readable words. If a main character appears in several scenes, describe them identically every time (age, Indonesian ethnicity, hair, clothing).
 - "gerak": an English prompt for an image-to-video model, 15-35 words, describing ONLY what moves
   (subject action, facial expression, hands, light, background) and the camera movement. Present tense.
-- "gaya": one English sentence describing the consistent visual style ({gaya_singkat}) shared by ALL images.
+- "gaya": one English sentence describing the consistent visual style ({{gaya_singkat}}) shared by ALL images.
 - "judul": a concise Indonesian title for the opening card, max 4 words, about "{{inti}}".
 - "judul_youtube": a clear, attractive Indonesian upload title, at most 70 characters. Include the subject naturally;
   be accurate and specific, with no misleading clickbait or all-caps wording.
