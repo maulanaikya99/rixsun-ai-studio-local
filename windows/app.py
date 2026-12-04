@@ -120,7 +120,7 @@ class StudioApp(tk.Tk):
         ttk.Label(sidebar, text="EDISI WINDOWS", style="SidebarMuted.TLabel").pack(anchor="w", pady=(0, 28))
         ttk.Label(sidebar, text="MENU", style="SidebarMuted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 8))
         self.nav_buttons = {}
-        for key, label, icon in (("content", "Konten TikTok", "▶"), ("image", "Buat gambar", "▧"), ("settings", "Pengaturan", "⚙")):
+        for key, label, icon in (("content", "YouTube Shorts", "▶"), ("image", "Buat gambar", "▧"), ("settings", "Pengaturan", "⚙")):
             button = tk.Button(
                 sidebar, text=f"{icon}   {label}", anchor="w", padx=12, pady=12,
                 relief="flat", borderwidth=0, cursor="hand2", font=("Segoe UI", 10, "bold"),
@@ -222,7 +222,7 @@ class StudioApp(tk.Tk):
 
     def _show_page(self, page):
         titles = {
-            "content": ("Konten TikTok otomatis", "Buat naskah, narasi, gambar, dan video dari satu topik."),
+            "content": ("Konten YouTube Shorts", "Buat video dan metadata unggahan dari satu topik."),
             "image": ("Buat gambar", "Tulis deskripsi, lalu buat gambar dengan model lokal."),
             "settings": ("Pengaturan", "Atur suara dan folder hasil aplikasi."),
         }

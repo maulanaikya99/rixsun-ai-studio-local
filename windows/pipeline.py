@@ -1,4 +1,4 @@
-"""Windows content pipeline: Ollama script -> SDXL image -> local narration -> MP4."""
+"""Windows YouTube Shorts pipeline: Ollama script -> SDXL image -> local narration -> MP4."""
 import json
 import os
 import re
