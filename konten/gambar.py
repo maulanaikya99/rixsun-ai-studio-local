@@ -11,8 +11,28 @@ OUT = os.path.join(P, "adegan")
 NASKAH = json.load(open(os.path.join(P, "naskah.json")))
 
 
+# Gaya motion graphic tetap (bukan 3D/foto): Gemma memilih gaya sendiri dan sering menghasilkan foto realistis.
+# GAYA_ASLI=1 = pakai gaya dari naskah.
+GAYA_PRESET = {
+    "2d": ("Flat 2D vector motion graphic illustration, bold simple geometric shapes, clean icons and infographic elements, "
+           "smooth color gradient background in deep blue and teal with bright orange and yellow accents, minimal, "
+           "no people, no photorealism, not a 3D render, no depth of field, sharp edges"),
+    "3d": ("High-end 3D Pixar-style animated render, expressive 3D characters, detailed cozy modern environment, "
+           "volumetric cinematic studio lighting, Octane render, Unreal Engine 5 aesthetic, vibrant rich textures, depth of field"),
+    "realistis": ("Candid realistic photograph, natural authentic Indonesian people and environment, shot on 35mm f/1.8 lens, "
+                  "natural daylight, sharp focus, realistic skin texture, cinematic color grading, photorealistic"),
+}
+
+
 def prompt(a):
-    return f"{NASKAH['gaya'].rstrip('.')}. {a['gambar'].rstrip('.')}. Vertical composition. No text, no letters, no logo, no watermark; any screen shows only simple icons or abstract shapes."
+    gv = os.environ.get("GAYA_VISUAL", "2d").lower()
+    if os.environ.get("GAYA_ASLI") == "1":
+        gaya = NASKAH['gaya']
+    elif gv in GAYA_PRESET:
+        gaya = f"{GAYA_PRESET[gv]}. {NASKAH.get('gaya', '')}" if gv != "2d" else GAYA_PRESET["2d"]
+    else:
+        gaya = GAYA_PRESET["2d"]
+    return f"{gaya.rstrip('.')}. {a['gambar'].rstrip('.')}. Vertical composition. No text, no letters, no logo, no watermark; any screen shows only clean UI icons or abstract visuals."
 
 
 def main():

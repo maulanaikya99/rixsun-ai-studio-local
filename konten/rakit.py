@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tahap 5 - rakit otomatis (ffmpeg + Pillow): klip LTX (atau gambar + zoom pelan bila klip tak ada),
 label adegan, judul, subtitle 2-3 kata sinkron Whisper, musik prosedural ditekan saat narasi, -14 LUFS.
-Usage: rakit.py <folder proyek>   -> <folder>/<judul>.mp4 (1080x1920, 30 fps)"""
+Usage: rakit.py <folder proyek>   -> <folder>/<judul>.mp4 + metadata YouTube (.youtube.txt)"""
 import json, os, re, subprocess, sys, time
 from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -225,7 +225,10 @@ def main():
     t_all = time.time()
     jd = jadwal()
     total = jd[-1][1]
-    print(f"Durasi video {total:.1f} dtk, {len(jd)} adegan", flush=True)
+    target = int(os.environ.get("DURASI_TARGET", "55"))
+    if total > 180:
+        sys.exit(f"Durasi {total:.1f} detik melebihi batas YouTube Shorts 3 menit; ringkas naskah dan buat ulang suara.")
+    print(f"Durasi video {total:.1f} dtk (target {target} dtk), {len(jd)} adegan", flush=True)
     jenis = []
     for i, (t0, t1) in enumerate(jd, 1):
         t = time.time()
@@ -246,7 +249,22 @@ def main():
         "-i", aud, "-filter_complex", "[1:v]fps=30,format=rgba[ov];[0:v][ov]overlay=0:0:shortest=0:eof_action=repeat,format=yuv420p[v]",
         "-map", "[v]", "-map", "2:a", "-t", f"{total:.3f}", "-c:v", "libx264", "-crf", "18", "-preset", "medium",
         "-r", str(FPS), "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out])
-    print(f"\nVIDEO JADI: {out}\n  {dur(out):.1f} dtk | video AI {jenis.count('AI')}/{len(jenis)} adegan | "
+    youtube_title = NASKAH.get("judul_youtube") or NASKAH["judul"]
+    description = NASKAH.get("deskripsi_youtube") or f"Video singkat tentang {NASKAH.get('topik', NASKAH['judul'])}."
+    hashtags = NASKAH.get("hashtag") or ["#Edukasi", "#YouTubeShorts"]
+    tags = NASKAH.get("tag") or [NASKAH.get("topik", NASKAH["judul"])]
+    sources = NASKAH.get("sumber") or []
+    metadata = ["METADATA YOUTUBE SHORTS", "", "Judul:", youtube_title, "", "Deskripsi:", description,
+                "", "Hashtag:", " ".join(hashtags), "", "Tag YouTube Studio:", ", ".join(tags),
+                "", "Naskah narasi:"]
+    metadata.extend(f"{i}. [{scene['label']}] {scene['narasi']}" for i, scene in enumerate(NASKAH["adegan"], 1))
+    if sources:
+        metadata.extend(["", "Sumber riset (tinjau sebelum upload):"])
+        metadata.extend(f"- {s['judul']}: {s['url']}" for s in sources)
+    metadata_path = os.path.splitext(out)[0] + ".youtube.txt"
+    with open(metadata_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(metadata) + "\n")
+    print(f"\nVIDEO JADI: {out}\nMETADATA UPLOAD: {metadata_path}\n  {dur(out):.1f} dtk | video AI {jenis.count('AI')}/{len(jenis)} adegan | "
           f"rakit {time.time() - t_all:.0f} dtk", flush=True)
 
 

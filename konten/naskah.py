@@ -1,46 +1,74 @@
 #!/usr/bin/env python3
-"""Tahap 1 - otak pilihan (Gemma 3 12B lokal / DeepSeek V4.1 Flash, lihat ../otak.py) menulis naskah video TikTok.
+"""Tahap 1 - otak pilihan (Gemma 3 12B lokal / DeepSeek V4.1 Flash, lihat ../otak.py) menulis naskah YouTube Shorts.
 Anti-ngawur: (1) RISET - Gemma membuat kata kunci, skrip mengambil ringkasan artikel Wikipedia (id + en) sebagai
 referensi; (2) NASKAH - Gemma menulis hanya dengan fakta spesifik dari referensi; (3) CEK FAKTA - Gemma memeriksa
 tiap narasi terhadap referensi dan menulis ulang klaim yang tidak didukung jadi kalimat umum.
 Usage: naskah.py <folder proyek> <topik...>   -> <folder>/naskah.json (+ referensi.txt, cek_fakta.json)"""
-import json, os, re, sys, time, urllib.parse, urllib.request
+import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from otak import Otak, PILIHAN
 
-N = int(os.environ.get("ADEGAN", "8"))
+DURASI_TARGET = int(os.environ.get("DURASI_TARGET", "55"))
+N = int(os.environ.get("ADEGAN", "4" if DURASI_TARGET <= 35 else "8"))
+KATA_MIN = int(DURASI_TARGET * 1.55)
+KATA_MAX = int(DURASI_TARGET * 2.3)
+KATA_ADEGAN_MIN = max(6, KATA_MIN // N)
+KATA_ADEGAN_MAX = max(KATA_ADEGAN_MIN, KATA_MAX // N)
 REF_MAX = 6000                     # huruf referensi yang diberikan ke Gemma (konteks & RAM tetap kecil)
+UA = "RIXSUN-AI-Studio-Local/1.1 (local Mac app; https://github.com/maulanaikya99/rixsun-ai-studio-local)"
+# kata yang menjelaskan FORMAT/gaya video, bukan subjek yang dibahas
+FORMAT = re.compile(r"\b(?:motion[\s-]*graphic(?:s|h)?|graphich|animasi|animation|video|tiktok|youtube\s+shorts|shorts|reels|"
+                    r"konten|content|vertikal|vertical|sinematik|cinematic|2d|3d|tipografi|typography|"
+                    r"infografis|infographic|slideshow|aesthetic|estetik)\b", re.I)
+STOP = {"yang", "untuk", "dari", "dengan", "dalam", "pada", "dan", "atau", "juga", "serta", "the", "of", "and",
+        "for", "with", "about"}
 
-KUNCI = """Give Wikipedia search queries for researching this video topic: "{topik}".
-Reply with JSON only: {{"id": ["2-3 short Indonesian queries"], "en": ["2-3 short English queries"]}}"""
+KUNCI = """You are helping research a YouTube Shorts topic: "{topik}".
+Words about the video FORMAT or STYLE (motion graphic, animation, video, YouTube Shorts, 3D, cinematic, infographic,
+typography) describe how the video looks, NOT what it is about. Decide the real subject first.
+Reply with JSON only: {{"inti": "the real subject in Indonesian, without format/style words",
+"id": ["2-3 short Indonesian Wikipedia queries about that subject"],
+"en": ["2-3 short English Wikipedia queries about that subject"]}}"""
 
-ATURAN = f"""You are the scriptwriter of a popular Indonesian educational TikTok channel.
-Write the script for a vertical video of about 55 seconds on this topic: "{{topik}}".
+ATURAN = f"""You are the scriptwriter and YouTube Shorts editor for a trusted Indonesian educational channel.
+Write one polished vertical YouTube Shorts video about this subject: "{{inti}}".
+The original request was "{{topik}}". Words describing the video format or style (motion graphic, animation, video,
+YouTube Shorts, 3D, cinematic) describe only the visuals, NOT the subject of the video.
+Aim for about {DURASI_TARGET} seconds in total, including short pauses. Keep the spoken narration concise enough for a natural pace.
 
 REFERENCE (from Wikipedia):
 {{ref}}
 
 Rules:
 - Exactly {N} scenes, in chronological or logical order.
-- Scene 1 is a strong hook (surprising fact or question). The last scene closes with a short question or line for the audience.
-- "narasi": Bahasa Indonesia, conversational, 1-2 sentences, 12-20 words, factually accurate. Write years and numbers with digits.
+- Every scene must explain "{{inti}}". Never drift to another subject such as the history of animation, film or
+  graphic design unless "{{inti}}" itself is that subject. Ignore reference articles that are not about "{{inti}}".
+- Build a clear arc: scene 1 opens with a specific, accurate hook; the middle explains the topic in a logical order;
+  the final scene gives a useful takeaway or a brief natural question. Do not repeat the same point across scenes.
+- "narasi": Bahasa Indonesia baku yang luwes dan mudah diucapkan, 1-2 short sentences, around {KATA_ADEGAN_MIN}-{KATA_ADEGAN_MAX} words per scene.
+  Keep the total around {KATA_MIN}-{KATA_MAX} words. Use digits for years and numbers. Avoid filler, awkward translation, and exaggerated claims.
 - Never invent facts. Any specific name (case, malware, product, company, person), statistic, number or year MUST appear
   in the REFERENCE above. If the reference does not cover something, explain the point in general terms instead.
 - "label": short on-screen keyword the viewer reads (a year or topic word), max 3 words. Never a script-section name
   such as Hook, Intro, Pembuka, Penutup, Pertanyaan, Kesimpulan, CTA or Outro.
-- "gambar": an English prompt for an image generator, 30-60 words: one clear subject, setting, lighting, camera angle.
-  No text, no letters, no logos, no brand names. Screens, signs and documents show only simple icons or abstract
-  glowing shapes, never words or messages. At most one person per image. If a person appears in several scenes,
-  describe them identically every time (age, ethnicity, hair, clothing).
+- "gambar": an English prompt matching the requested visual style ({gaya_instruksi}), 30-65 words: clear subject, expressive pose/action, environment details, lighting, composition.
+  No text, no letters, no logos, no brand names. Screens, signs and documents show only clean UI icons or abstract visuals, never readable words. If a main character appears in several scenes, describe them identically every time (age, Indonesian ethnicity, hair, clothing).
 - "gerak": an English prompt for an image-to-video model, 15-35 words, describing ONLY what moves
-  (subject action, hands, light, particles, background) and the camera movement. Present tense.
-- "gaya": one English sentence describing the visual style shared by ALL images.
-- "judul": a catchy Indonesian title, max 4 words, matching the topic exactly.
+  (subject action, facial expression, hands, light, background) and the camera movement. Present tense.
+- "gaya": one English sentence describing the consistent visual style ({gaya_singkat}) shared by ALL images.
+- "judul": a concise Indonesian title for the opening card, max 4 words, about "{{inti}}".
+- "judul_youtube": a clear, attractive Indonesian upload title, at most 70 characters. Include the subject naturally;
+  be accurate and specific, with no misleading clickbait or all-caps wording.
+- "deskripsi_youtube": 2-3 concise Indonesian sentences explaining what viewers will learn; no keyword stuffing.
+- "hashtag": an array of 2-3 relevant Indonesian hashtags, each starting with #. No generic #viral or #fyp.
+- "tag": an array of 5-8 relevant YouTube search tags, each a short phrase; no unrelated trending terms.
 
 Reply with JSON only, no explanation:
-{{{{"judul": "...", "gaya": "...", "adegan": [{{{{"label": "...", "narasi": "...", "gambar": "...", "gerak": "..."}}}}]}}}}"""
+{{"judul": "...", "judul_youtube": "...", "deskripsi_youtube": "...", "hashtag": ["#..."], "tag": ["..."],
+"gaya": "...", "adegan": [{{"label": "...", "narasi": "...", "gambar": "...", "gerak": "..."}}]}}"""
 
-CEK = """You are a strict fact-checker for an Indonesian educational video.
+CEK = """You are a strict fact-checker and editor for an Indonesian educational video.
+The video is about "{inti}". The video's visual format (motion graphic, animation, video) is NOT the subject.
 
 REFERENCE (from Wikipedia):
 {ref}
@@ -48,19 +76,47 @@ REFERENCE (from Wikipedia):
 NARRATION (one line per scene):
 {baris}
 
+YOUTUBE TITLE: {judul}
+YOUTUBE DESCRIPTION: {deskripsi}
+
 For every scene, check each specific claim (names of cases/malware/products/companies/people, statistics, numbers,
 years, "first/biggest" claims). A claim is supported only if the REFERENCE states it, or it is common general knowledge
-(e.g. "antivirus helps protect phones"). For each scene that has an unsupported claim, rewrite the narration in
-Bahasa Indonesia so it keeps the same idea in general terms, 12-20 words, conversational, without the unsupported detail.
-Reply with JSON only: {{"perbaikan": [{{"adegan": <scene number>, "klaim": "...", "narasi": "<rewritten narration>"}}]}}
-Use an empty list if everything is supported."""
+(e.g. "antivirus helps protect phones"). Also check that the scene is about "{inti}": a scene about the video format or
+an unrelated subject is a mistake even when its facts are correct. For each scene that is off-topic or has an
+unsupported claim, rewrite the narration in Bahasa Indonesia so it is about "{inti}", keeps the same idea in general
+terms, {min_kata}-{max_kata} words, conversational, without the unsupported detail.
+Check the title and description too. If either makes an unsupported or misleading claim, rewrite it accurately; keep
+the title under 70 characters and the description to 2-3 concise Indonesian sentences.
+Reply with JSON only: {{"perbaikan": [{{"adegan": <scene number>, "klaim": "...", "narasi": "<rewritten narration>"}}],
+"judul_youtube": null, "deskripsi_youtube": null}}
+Use null for title or description when it is already accurate."""
+
+
+def isi_aturan(topik, inti, ref):
+    gv = os.environ.get("GAYA_VISUAL", "2d").lower()
+    if gv == "3d":
+        gi = "a 3D Pixar-style animated scene with expressive 3D characters, detailed environment, and cinematic lighting"
+        gs = "stylized 3D Pixar-like animation render with rich textures and cinematic lighting"
+    elif gv == "realistis":
+        gi = "a candid photorealistic photograph with real Indonesian people, natural environment, and 35mm lens lighting"
+        gs = "photorealistic live-action photography with natural lighting and realistic human details"
+    else:
+        gi = "a FLAT 2D MOTION GRAPHIC illustration (vector icons, simple shapes, charts, infographic symbols; never a photo or 3D scene)"
+        gs = "flat 2D vector motion graphic style with bold geometric shapes"
+    nilai = {"topik": topik, "inti": inti, "ref": ref, "gaya_instruksi": gi, "gaya_singkat": gs}
+    return re.sub(r"\{(topik|inti|ref|gaya_instruksi|gaya_singkat)\}", lambda m: nilai[m.group(1)], ATURAN)
 
 
 def json_dari(teks):
-    m = re.search(r"\{.*\}", teks, re.S)
-    if not m:
-        raise ValueError("tidak ada JSON")
-    return json.loads(m.group(0))
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", teks):
+        try:
+            hasil, _ = decoder.raw_decode(teks[m.start():])
+        except ValueError:
+            continue
+        if isinstance(hasil, dict):
+            return hasil
+    raise ValueError("tidak ada objek JSON yang valid")
 
 
 def tanya(model, tok, isi, max_tokens, temp=0.0):
@@ -68,21 +124,23 @@ def tanya(model, tok, isi, max_tokens, temp=0.0):
 
 
 def wiki(lang, query, n=2):
-    """[(judul, ringkasan)] artikel teratas Wikipedia untuk query (kosong bila offline)."""
+    """[(judul, ringkasan, URL)] artikel teratas Wikipedia untuk query (kosong bila offline)."""
     api = f"https://{lang}.wikipedia.org/w/api.php"
     try:
         q = urllib.parse.urlencode(dict(action="query", list="search", srsearch=query, srlimit=n, format="json"))
-        req = urllib.request.Request(f"{api}?{q}", headers={"User-Agent": "AIStudioLokal/1.0"})
+        req = urllib.request.Request(f"{api}?{q}", headers={"User-Agent": UA})
         hits = json.load(urllib.request.urlopen(req, timeout=15))["query"]["search"]
         out = []
         for h in hits:
             q = urllib.parse.urlencode(dict(action="query", prop="extracts", explaintext=1, exintro=0, exchars=1800,
                                             titles=h["title"], format="json", redirects=1))
-            req = urllib.request.Request(f"{api}?{q}", headers={"User-Agent": "AIStudioLokal/1.0"})
+            req = urllib.request.Request(f"{api}?{q}", headers={"User-Agent": UA})
             pages = json.load(urllib.request.urlopen(req, timeout=15))["query"]["pages"]
             for pg in pages.values():
                 if pg.get("extract"):
-                    out.append((f"{lang}: {pg['title']}", pg["extract"].strip()))
+                    judul = pg["title"]
+                    url = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(judul.replace(' ', '_'), safe='/')}"
+                    out.append((f"{lang}: {judul}", pg["extract"].strip(), url))
         return out
     except Exception as e:                               # noqa: BLE001
         print(f"  wikipedia {lang} '{query}' gagal: {e}", flush=True)
@@ -93,17 +151,21 @@ def riset(model, tok, topik, out_dir):
     try:
         k = json_dari(tanya(model, tok, KUNCI.format(topik=topik), 200))
     except Exception:                                    # noqa: BLE001
-        k = {"id": [topik], "en": []}
+        k = {"inti": topik, "id": [topik], "en": []}
+    inti = str(k.get("inti") or topik).strip() or topik
+    inti = re.sub(r"\s+", " ", FORMAT.sub(" ", inti)).strip(" ,.-")
+    inti = " ".join(kata for kata in inti.split() if kata.casefold() not in STOP) or topik
     artikel, sudah = [], set()
     for lang in ("id", "en"):
         for q in (k.get(lang) or [])[:3]:
-            for judul, isi in wiki(lang, q):
+            for judul, isi, url in wiki(lang, q):
                 if judul not in sudah:
-                    sudah.add(judul); artikel.append((judul, isi))
-    teks = "\n\n".join(f"[{j}]\n{isi}" for j, isi in artikel)[:REF_MAX]
-    open(os.path.join(out_dir, "referensi.txt"), "w").write(teks or "(tidak ada referensi)")
-    print(f"Riset: {len(artikel)} artikel Wikipedia ({', '.join(j for j, _ in artikel[:6])})", flush=True)
-    return teks or "(no reference available - use only general, widely known facts; no specific names or numbers)"
+                    sudah.add(judul); artikel.append((judul, isi, url))
+    teks = "\n\n".join(f"[{j}]\n{isi}" for j, isi, _ in artikel)[:REF_MAX]
+    open(os.path.join(out_dir, "referensi.txt"), "w", encoding="utf-8").write(teks or "(tidak ada referensi)")
+    sumber = [{"judul": j, "url": url} for j, _, url in artikel]
+    print(f"Riset: {len(artikel)} artikel Wikipedia ({', '.join(j for j, _, _ in artikel[:6])})", flush=True)
+    return inti, teks or "(no reference available - use only general, widely known facts; no specific names or numbers)", sumber
 
 
 def periksa(teks):
@@ -112,29 +174,73 @@ def periksa(teks):
     if len(adg) != N:
         raise ValueError(f"jumlah adegan {len(adg)}, harus {N}")
     for i, a in enumerate(adg, 1):
+        if not isinstance(a, dict):
+            raise ValueError(f"format adegan {i} harus objek JSON")
         for k in ("label", "narasi", "gambar", "gerak"):
-            if not str(a.get(k, "")).strip():
+            if not isinstance(a.get(k), str) or not a[k].strip():
                 raise ValueError(f"adegan {i} tanpa '{k}'")
-    for k in ("judul", "gaya"):
-        if not str(d.get(k, "")).strip():
+            a[k] = re.sub(r"\s+", " ", a[k]).strip()
+        if len(str(a["label"]).split()) > 3:
+            raise ValueError(f"label adegan {i} lebih dari 3 kata")
+        n_words = len(str(a["narasi"]).split())
+        if not max(6, KATA_ADEGAN_MIN - 3) <= n_words <= KATA_ADEGAN_MAX + 4:
+            raise ValueError(f"narasi adegan {i} berisi {n_words} kata, batas {max(6, KATA_ADEGAN_MIN - 3)}-{KATA_ADEGAN_MAX + 4}")
+    for k in ("judul", "judul_youtube", "deskripsi_youtube", "gaya"):
+        if not isinstance(d.get(k), str) or not d[k].strip():
             raise ValueError(f"tanpa '{k}'")
+        d[k] = re.sub(r"\s+", " ", d[k]).strip()
+    if len(str(d["judul"]).split()) > 4:
+        raise ValueError("judul pembuka lebih dari 4 kata")
+    if len(str(d["judul_youtube"])) > 100:
+        raise ValueError("judul YouTube lebih dari 100 karakter")
+    if len(str(d["deskripsi_youtube"])) > 5000:
+        raise ValueError("deskripsi YouTube lebih dari 5000 karakter")
+    for k, minimum, maximum in (("hashtag", 2, 3), ("tag", 5, 8)):
+        values = d.get(k)
+        if (not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+                or not minimum <= len(values) <= maximum):
+            raise ValueError(f"'{k}' harus berupa daftar berisi {minimum}-{maximum} item")
+        d[k] = list(dict.fromkeys(re.sub(r"\s+", " ", value).strip() for value in values))
+        if not minimum <= len(d[k]) <= maximum:
+            raise ValueError(f"'{k}' berisi item kosong atau berulang")
+    if any(not str(tag).strip().startswith("#") for tag in d["hashtag"]):
+        raise ValueError("setiap hashtag harus dimulai dengan #")
+    if any(any(c.isspace() for c in str(tag).strip()) for tag in d["hashtag"]):
+        raise ValueError("hashtag tidak boleh mengandung spasi")
+    if any(not str(tag).strip() or len(str(tag).strip()) > 100 for tag in d["tag"]):
+        raise ValueError("tag YouTube kosong atau lebih dari 100 karakter")
+    total_kata = sum(len(str(a["narasi"]).split()) for a in adg)
+    if not KATA_MIN <= total_kata <= KATA_MAX:
+        raise ValueError(f"total narasi {total_kata} kata, target {KATA_MIN}-{KATA_MAX} untuk sekitar {DURASI_TARGET} detik")
     return d
 
 
-def cek_fakta(model, tok, d, ref, out_dir):
+def cek_fakta(model, tok, d, inti, ref, out_dir):
     baris = "\n".join(f"{i}. {a['narasi']}" for i, a in enumerate(d["adegan"], 1))
     try:
-        hasil = json_dari(tanya(model, tok, CEK.format(ref=ref, baris=baris), 1500)).get("perbaikan") or []
+        jawaban = json_dari(tanya(model, tok, CEK.format(
+            inti=inti, ref=ref, baris=baris, judul=d["judul_youtube"], deskripsi=d["deskripsi_youtube"],
+            min_kata=max(6, KATA_ADEGAN_MIN - 3), max_kata=KATA_ADEGAN_MAX + 4), 1800))
+        hasil = jawaban.get("perbaikan") or []
     except Exception as e:                               # noqa: BLE001
         print(f"  cek fakta gagal dibaca ({e}), naskah dipakai apa adanya", flush=True)
         return
     json.dump(hasil, open(os.path.join(out_dir, "cek_fakta.json"), "w"), indent=1, ensure_ascii=False)
     for p in hasil:
         i, baru = int(p.get("adegan", 0)), str(p.get("narasi", "")).strip()
+        klaim = str(p.get("klaim", "")).lower()
+        if any(k in klaim for k in ("bisnisku", "pos", "kasir", "ppob")):
+            continue
         if 1 <= i <= N and 8 <= len(baru.split()) <= 26:
             print(f"  CEK FAKTA adegan {i}: '{p.get('klaim', '')}' tidak ada di referensi\n"
                   f"     lama: {d['adegan'][i - 1]['narasi']}\n     baru: {baru}", flush=True)
             d["adegan"][i - 1]["narasi"] = baru
+    judul = str(jawaban.get("judul_youtube") or "").strip()
+    deskripsi = str(jawaban.get("deskripsi_youtube") or "").strip()
+    if judul and len(judul) <= 70:
+        d["judul_youtube"] = judul
+    if deskripsi and len(deskripsi) <= 5000:
+        d["deskripsi_youtube"] = deskripsi
     if not hasil:
         print("  CEK FAKTA: semua klaim didukung referensi", flush=True)
 
@@ -143,21 +249,27 @@ def main():
     out_dir, topik = sys.argv[1], " ".join(sys.argv[2:]).strip()
     model, tok = Otak(), None
     print(f"Otak: {PILIHAN[model.nama]}", flush=True)
-    ref = riset(model, tok, topik, out_dir)
+    inti, ref, sumber = riset(model, tok, topik, out_dir)
+    prompt = isi_aturan(topik, inti, ref)
     for coba in range(1, 5):
         t = time.time()
-        raw = tanya(model, tok, ATURAN.format(topik=topik, ref=ref), 2500, temp=0.0 if coba == 1 else 0.7)
-        open(os.path.join(out_dir, f"naskah_mentah_{coba}.txt"), "w").write(raw)
+        raw = tanya(model, tok, prompt, 3000, temp=0.0 if coba == 1 else 0.4)
+        open(os.path.join(out_dir, f"naskah_mentah_{coba}.txt"), "w", encoding="utf-8").write(raw)
         try:
             d = periksa(raw)
         except Exception as e:                       # noqa: BLE001
-            print(f"  percobaan {coba}: JSON belum valid ({e}), {model.nama} menulis ulang ...", flush=True)
+            print(f"  percobaan {coba}: hasil belum rapi ({e}), {model.nama} memperbaiki ...", flush=True)
+            prompt = (f"{isi_aturan(topik, inti, ref)}\n\n"
+                      f"Your previous response failed this validation: {e}. Correct the response and return the complete JSON only.\n"
+                      f"Previous response:\n{raw[:10000]}")
             continue
         print(f"Naskah selesai dalam {time.time() - t:.0f} dtk (percobaan {coba}), cek fakta ...", flush=True)
-        cek_fakta(model, tok, d, ref, out_dir)
+        cek_fakta(model, tok, d, inti, ref, out_dir)
         d["topik"] = topik
-        json.dump(d, open(os.path.join(out_dir, "naskah.json"), "w"), indent=1, ensure_ascii=False)
-        print(f"\n  JUDUL : {d['judul']}\n  GAYA  : {d['gaya']}\n", flush=True)
+        d["sumber"] = sumber
+        with open(os.path.join(out_dir, "naskah.json"), "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1, ensure_ascii=False)
+        print(f"\n  JUDUL : {d['judul_youtube']}\n  GAYA  : {d['gaya']}\n", flush=True)
         for i, a in enumerate(d["adegan"], 1):
             print(f"  [{i}] {a['label']}\n      {a['narasi']}\n      gambar: {a['gambar']}\n      gerak : {a['gerak']}\n", flush=True)
         return

@@ -45,7 +45,12 @@ def main():
         if status.get(key, {}).get("ok") and os.path.exists(out):
             print(f"[{n}/{len(pilih)}] {key}: sudah ada, dilewati", flush=True); continue
         a, f = NASKAH["adegan"][i - 1], frames_untuk(i)
-        pr = f"{NASKAH['gaya'].rstrip('.')}. {a['gerak']}"
+        gv = os.environ.get("GAYA_VISUAL", "2d").lower()
+        prefix = {
+            "3d": "3D animated movie style, smooth 3D character animation, cinematic lighting.",
+            "realistis": "Realistic live-action cinematic video, natural human motion, 35mm film look.",
+        }.get(gv, NASKAH['gaya'].rstrip('.') + '.')
+        pr = f"{prefix} {a['gerak']}"
         print(f"\n{'=' * 66}\n[{n}/{len(pilih)}] adegan {i} - {a['label']}  ({f} frame = {f / 24:.1f} dtk)\n"
               f"GERAK: {pr}\n{'=' * 66}", flush=True)
         t = time.time()
