@@ -1,10 +1,10 @@
 # RIXSUN AI Studio Local
 
-An AI content studio that runs **100% on your Mac** (Apple Silicon): generate images, turn images into video, upscale images, and create **automatic TikTok videos** from a single topic, complete with script, narrator voice, images, video, music and subtitles.
+Create dialogue films, episodic stories, YouTube Shorts, images, and animated clips. Browse photos and play finished videos in the studio.
 
 ![RIXSUN AI Studio Local](app/Latar.jpg)
 
-## Download
+## Mac download
 
 **[⬇️ RIXSUN-AI-Studio-Local.dmg](https://github.com/maulanaikya99/rixsun-ai-studio-local/releases/latest/download/RIXSUN-AI-Studio-Local.dmg)** (~3 MB). The AI models are downloaded on first launch.
 
@@ -23,29 +23,26 @@ An AI content studio that runs **100% on your Mac** (Apple Silicon): generate im
 
 > **Language:** the app follows your Mac's language (English or Indonesian). Change it anytime in **Settings** (gear icon, or ⌘,).
 
-### Windows edition (preview)
+### Windows x64
 
-The macOS DMG is for Apple silicon Macs. Windows users can install the separate Windows edition from the repository ZIP. Extract the ZIP and run `windows/install.cmd`.
+**[Download RIXSUN AI Studio for Windows](https://github.com/maulanaikya99/rixsun-ai-studio-local/releases/download/windows-latest/RIXSUN-AI-Studio-Windows.zip)**
 
-Choose one of two setup profiles:
+Extract the entire ZIP and double-click **Install Windows.cmd**. If the first Windows release is still building, use the [main branch archive](https://github.com/maulanaikya99/rixsun-ai-studio-local/archive/refs/heads/main.zip). The installer detects RAM, NVIDIA VRAM and CUDA, tests local speech and video export, and creates a desktop shortcut. Existing output folders and voice settings are preserved.
 
-1. **Standard: NVIDIA RTX with 12 GB+ VRAM (recommended):** Stable Diffusion XL makes more detailed images. Gemma 3 12B is the initial text model. A PC with 32 GB system RAM is recommended.
-2. **Lite: NVIDIA GPU with under 12 GB VRAM, integrated graphics, or CPU:** SDXL Turbo uses lighter image settings. Gemma 3 4B is the initial text model. A PC with 16 GB system RAM is the practical minimum. Image generation is slower and has less detail. Automatic videos use pan/zoom motion.
+Windows and Mac share the script checks, music generator and final 1080×1920, 30 fps H.264/AAC assembly. The Windows model engines, voices, fonts and timing can produce different results. See the [Windows setup and troubleshooting guide](windows/README.md) for profiles and optional models.
 
-Choose **Gemma 3 4B** or **Gemma 3 12B** independently under **Settings → Otak AI**. The 12B model download is about 8.2 GB and may run slowly on a GPU with 6 GB VRAM. Changing the text model does not change the image profile.
+The [Windows workflow](../../actions/workflows/windows-package.yml) runs tests and sample exports before publishing the ZIP and SHA-256 checksum. These tests use sample media in place of generative inference. The rolling Windows download is separate from the Mac DMG.
 
-The Windows edition creates scripts, narration, still images, subtitles, music, and MP4 videos. It uses Ollama for local text generation and PyTorch for images. Local LTX scene generation is not included; use [LTX Desktop](https://github.com/Lightricks/LTX-Desktop/releases/latest) separately when the PC has a supported GPU. See [windows/README.md](windows/README.md) for requirements, setup, and voice options.
-
-The package workflow also produces a downloadable ZIP under GitHub Actions. When a GitHub release is published, it attaches the Windows package to that release.
-
-## Features
+## Mac features
 
 | Menu | Engine |
 |---|---|
-| Automatic TikTok content | Script (AI brain) → OmniVoice narrator → Whisper → FLUX → LTX-2.3 → 1080×1920 MP4 |
+| Automatic YouTube Shorts | Script (AI brain) → OmniVoice narrator → Whisper → FLUX → LTX-2.3 → 1080×1920 MP4 + upload metadata |
 | Create image | FLUX.1 schnell (MLX, 4-bit) |
 | Image → video | LTX-2.3 (MLX, 4-bit) |
 | Upscale image | Real-ESRGAN x2 |
+
+The content workflow saves an MP4 and a `.youtube.txt` file with a suggested title, description, hashtags, search tags, the scene-by-scene narration, and the research links used for the script.
 
 ### AI brain (writes scripts & prompts)
 

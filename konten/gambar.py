@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tahap 3 - FLUX.1 schnell (lokal) menggambar tiap adegan dari prompt Gemma.
 Usage: gambar.py <folder proyek> [nomor adegan...]   -> adegan/sNN.png (768x1360), tiap gambar dibuka di layar."""
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 
 AI = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # folder AI (portabel)
 MODEL = f"{AI}/models/flux-1-schnell-mflux-q4"
@@ -17,22 +17,50 @@ GAYA_PRESET = {
     "2d": ("Flat 2D vector motion graphic illustration, bold simple geometric shapes, clean icons and infographic elements, "
            "smooth color gradient background in deep blue and teal with bright orange and yellow accents, minimal, "
            "no people, no photorealism, not a 3D render, no depth of field, sharp edges"),
-    "3d": ("High-end 3D Pixar-style animated render, expressive 3D characters, detailed cozy modern environment, "
-           "volumetric cinematic studio lighting, Octane render, Unreal Engine 5 aesthetic, vibrant rich textures, depth of field"),
-    "realistis": ("Candid realistic photograph, natural authentic Indonesian people and environment, shot on 35mm f/1.8 lens, "
-                  "natural daylight, sharp focus, realistic skin texture, cinematic color grading, photorealistic"),
+    "3d": ("High-end 3D Pixar-style animated render, rich cinematic lighting, Octane render, Unreal Engine 5 aesthetic, "
+           "vibrant detailed textures, natural depth of field, accurate scene-matched environment"),
+    "realistis": ("Candid unretouched DSLR photograph, shot on 35mm lens f/1.8, natural ambient daylight, "
+                  "authentic real-world textures, documentary photojournalism"),
 }
+
+ORANG_RE = re.compile(
+    r"\b(?:person|people|human|man|woman|men|women|boy|girl|child|children|elder|farmer|barista|worker|vendor|"
+    r"seller|student|merchant|trader|artisan|driver|crowd|family|couple|face|portrait|hands?|someone)\b",
+    re.I,
+)
 
 
 def prompt(a):
     gv = os.environ.get("GAYA_VISUAL", "2d").lower()
     if os.environ.get("GAYA_ASLI") == "1":
         gaya = NASKAH['gaya']
+    elif gv == "realistis":
+        gaya = GAYA_PRESET["realistis"]
     elif gv in GAYA_PRESET:
-        gaya = f"{GAYA_PRESET[gv]}. {NASKAH.get('gaya', '')}" if gv != "2d" else GAYA_PRESET["2d"]
+        gaya = f"{GAYA_PRESET[gv]}. {NASKAH.get('gaya', '')}"
     else:
         gaya = GAYA_PRESET["2d"]
-    return f"{gaya.rstrip('.')}. {a['gambar'].rstrip('.')}. Vertical composition. No text, no letters, no logo, no watermark; any screen shows only clean UI icons or abstract visuals."
+    if gv == "realistis":
+        # Only add skin/face cues when the scene actually depicts a person so objects/maps do not sprout faces.
+        if ORANG_RE.search(a["gambar"]):
+            ekor = "Real Indonesian person, natural skin pores, authentic facial features, sharp 35mm focus, no text, no watermark."
+        else:
+            ekor = "Authentic physical textures, natural daylight, sharp 35mm focus, no text, no watermark."
+    else:
+        ekor = "No text, no letters, no logo, no watermark; any screen shows only clean UI icons or abstract visuals."
+    is_film = NASKAH.get("mode") == "film" or os.environ.get("MODE_NASKAH", "").lower() == "film"
+    if is_film:
+        framing = "Cinematic wide-to-medium movie composition showing environment and full torso, no extreme close-up, no tight face crop."
+        if ORANG_RE.search(a["gambar"]):
+            safety = "Authentic period-accurate traditional cultural attire, natural posture, clean anatomy, consistent character age and face."
+        else:
+            safety = "Grand atmospheric historical architecture and environment, rich depth, no modern elements."
+        return f"{gaya.rstrip('.')}. {framing} {a['gambar'].rstrip('.')}. {safety} Vertical 9:16 cinema frame. {ekor}"
+    if ORANG_RE.search(a["gambar"]):
+        safety = "Wholesome family-friendly scene, modest full casual clothing, natural upright posture, clean anatomy, safe for all ages."
+    else:
+        safety = "Wholesome family-friendly educational visual, clean natural shapes, no people, safe for all ages."
+    return f"{gaya.rstrip('.')}. {a['gambar'].rstrip('.')}. {safety} Vertical 9:16 portrait. {ekor}"
 
 
 def main():
@@ -54,7 +82,7 @@ def main():
         img = flux.generate_image(seed=1000 + i, prompt=prompt(a), num_inference_steps=STEPS, height=H, width=W)
         img.save(path=out, overwrite=True)
         print(f"  selesai {time.time() - t:.0f} dtk -> {os.path.basename(out)}", flush=True)
-        subprocess.run(["open", out])
+        # silent background mode
 
 
 if __name__ == "__main__":

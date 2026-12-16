@@ -6,3 +6,8 @@ app/bg/
 app/dist/
 *.scpt
 ikon.png
+otak_terjemah.txt
+
+konten_backup*/
+*.bak*
+/dist/

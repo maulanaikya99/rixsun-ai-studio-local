@@ -13,7 +13,7 @@ ROOT = os.path.dirname(AI)
 APP = next((a for a in (os.environ.get("VOICESTUDIO_APP", ""), f"{ROOT}/application/VoiceStudio.app", "/Applications/VoiceStudio.app")
             if a and os.path.exists(a)), "/Applications/VoiceStudio.app")
 WHISPER = f"{AI}/models/whisper-large-v3-turbo"
-REF = os.environ.get("REF", f"{AI}/tts/ref/narator_wanita_66.wav")
+REF = os.environ.get("REF", f"{AI}/tts/ref/narator_dokumenter_pria.wav")
 REF_TEXT = open(REF[:-4] + ".txt").read().strip() if os.path.exists(REF[:-4] + ".txt") else ""
 TAKES = int(os.environ.get("TAKES", "2"))
 SPEED = float(os.environ.get("SPEED", "1.0"))
@@ -23,6 +23,64 @@ P = sys.argv[1]
 SUARA = os.path.join(P, "suara")
 TK = os.path.join(SUARA, "takes")
 NASKAH = json.load(open(os.path.join(P, "naskah.json")))
+IS_FILM = NASKAH.get("mode") == "film" or os.environ.get("MODE_NASKAH", "").lower() == "film"
+VOICE_POOL = {
+    "male": [
+        f"{AI}/tts/ref/narator_dokumenter_pria.wav",
+        f"{AI}/tts/ref/narator_berita_pria.wav",
+        f"{AI}/tts/ref/andi_spk0.wav",
+        f"{AI}/tts/ref/dimas_spk1.wav",
+        f"{AI}/tts/ref/suara_saya.wav",
+    ],
+    "female": [
+        f"{AI}/tts/ref/narator_wanita_66.wav",
+        f"{AI}/tts/ref/narator_wanita_55.wav",
+    ],
+}
+CHAR_VOICES = {}
+_gender_idx = {"male": 0, "female": 0}
+
+FEMALE_RE = re.compile(r"\b(?:nyai|putri|sekar|rantam|kanjeng\s+ibu|permaisuri|ratu|nenek|ibu|mbak|dayang|dewi|sari|laras|ayu|nini|eyang\s+putri|wanita|perempuan|woman|female|lady|girl|mother|grandmother)\b", re.I)
+MALE_RE = re.compile(r"\b(?:ki|ageng|raden|pangeran|arya|bagas|wiratama|dharma|prabu|patih|kakek|ayah|bapak|pak|mas|kang|gus|suryo|wiro|narator|narrator|empu|tumenggung|adipati|senopati|pria|laki|man|male|boy|father|grandfather|bearded\s+man)\b", re.I)
+
+def _resolve_gender(tokoh, gender_hint, gambar=""):
+    if FEMALE_RE.search(tokoh):
+        return "female"
+    if MALE_RE.search(tokoh):
+        return "male"
+    if FEMALE_RE.search(gambar) and not MALE_RE.search(gambar):
+        return "female"
+    if MALE_RE.search(gambar) and not FEMALE_RE.search(gambar):
+        return "male"
+    g = str(gender_hint or "male").strip().lower()
+    return "female" if g == "female" else "male"
+
+def get_ref_for_scene(a):
+    if not IS_FILM:
+        return REF, REF_TEXT
+    tokoh_raw = str(a.get("tokoh") or "Narator").strip()
+    tokoh = tokoh_raw.lower()
+    if tokoh in ("narator", "narrator"):
+        nar_wav = f"{AI}/tts/ref/narator_dokumenter_pria.wav"
+        if not os.path.exists(nar_wav):
+            nar_wav = REF
+        txt_p = nar_wav[:-4] + ".txt"
+        nar_txt = open(txt_p, encoding="utf-8").read().strip() if os.path.exists(txt_p) else REF_TEXT
+        return nar_wav, nar_txt
+    gender = _resolve_gender(tokoh_raw, a.get("gender"), str(a.get("gambar") or ""))
+    if tokoh not in CHAR_VOICES:
+        pool = [p for p in VOICE_POOL[gender] if os.path.exists(p)] or [REF]
+        # Sisakan narator_dokumenter_pria untuk Narator jika ada pilihan suara pria lain
+        if gender == "male" and len(pool) > 1:
+            pool = [p for p in pool if not p.endswith("narator_dokumenter_pria.wav")] or pool
+        chosen = pool[_gender_idx[gender] % len(pool)]
+        _gender_idx[gender] += 1
+        txt_path = chosen[:-4] + ".txt"
+        chosen_txt = open(txt_path, encoding="utf-8").read().strip() if os.path.exists(txt_path) else REF_TEXT
+        CHAR_VOICES[tokoh] = (chosen, chosen_txt)
+    return CHAR_VOICES[tokoh]
+
+SCENE_REFS = {f"s{i:02d}": get_ref_for_scene(a) for i, a in enumerate(NASKAH["adegan"], 1)}
 LINES = {f"s{i:02d}": (a["narasi"], lafal(a["narasi"])) for i, a in enumerate(NASKAH["adegan"], 1)}
 
 
@@ -39,14 +97,20 @@ def studio_siap():
     return '"status":"starting"' not in r and r.strip().startswith("{")
 
 
+def _sembunyikan_vs():
+    subprocess.run(["osascript", "-e", 'tell application "System Events" to set visible of process "VoiceStudio" to false'], capture_output=True)
+
 def studio_nyala():
     if studio_siap():
+        _sembunyikan_vs()
         return
-    print("Menyalakan VoiceStudio ...", flush=True)
-    subprocess.run(["open", "-g", "-a", APP])
+    print("Menyalakan VoiceStudio (mode senyap) ...", flush=True)
+    subprocess.run(["open", "-g", "-j", "-a", APP])
     for _ in range(120):
+        _sembunyikan_vs()
         if studio_siap():
-            print("VoiceStudio siap", flush=True)
+            _sembunyikan_vs()
+            print("VoiceStudio siap (latar belakang)", flush=True)
             return
         time.sleep(3)
     sys.exit("VoiceStudio tidak siap dalam 6 menit")
@@ -67,7 +131,8 @@ def tts():
     os.makedirs(TK, exist_ok=True)
     studio_nyala()
     for k, (cap, sp) in LINES.items():
-        print(f"\n[{k}] {cap}\n      dibaca: {sp}", flush=True)
+        ref_wav, ref_txt = SCENE_REFS[k]
+        print(f"\n[{k}] ({os.path.basename(ref_wav)}) {cap}\n      dibaca: {sp}", flush=True)
         for seed in range(1, TAKES + 1):
             out = f"{TK}/{k}_t{seed}.wav"
             if os.path.exists(out):
@@ -75,7 +140,7 @@ def tts():
             for coba in range(3):
                 t0 = time.time()
                 r = sh("curl", "-s", "-m", "600", "-X", "POST", f"{API}/generate", "-F", f"text={sp}", "-F", "language=id",
-                       "-F", "engine=omnivoice", "-F", f"ref_audio=@{REF}", "-F", f"ref_text={REF_TEXT}",
+                       "-F", "engine=omnivoice", "-F", f"ref_audio=@{ref_wav}", "-F", f"ref_text={ref_txt}",
                        "-F", f"seed={seed * 101 + coba}", "-F", f"speed={SPEED}", "-o", out, "-w", "%{http_code}")
                 if r.stdout.strip() == "200" and os.path.exists(out) and open(out, "rb").read(4) == b"RIFF":
                     print(f"      take {seed}: {dur(out):.1f} dtk audio ({time.time() - t0:.0f} dtk)", flush=True)
@@ -177,7 +242,7 @@ def pilih():
 def _rapikan(src, dst):
     t = "silenceremove=start_periods=1:start_threshold=-50dB"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-af",
-                    f"highpass=f=60,{t},areverse,{t},areverse,adelay=60:all=1,apad=pad_dur=0.12",
+                    f"highpass=f=85,lowpass=f=8500,afftdn=nf=-25:tn=1,{t},areverse,{t},areverse,adelay=60:all=1,apad=pad_dur=0.12",
                     "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", dst], check=True)
     return dur(dst)
 

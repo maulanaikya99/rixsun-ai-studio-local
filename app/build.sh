@@ -15,7 +15,7 @@ cp "$D/AppIcon.icns" "$TMP/Contents/Resources/AppIcon.icns"
 [ -f "$D/Latar.jpg" ] && cp "$D/Latar.jpg" "$TMP/Contents/Resources/Latar.jpg"
 cp "$STUDIO/donasi.json" "$TMP/Contents/Resources/donasi.json"
 # payload: skrip studio tanpa cadangan/cache/sumber app/pilihan otak pribadi
-rsync -a --exclude "_cadangan*" --exclude __pycache__ --exclude .DS_Store --exclude otak.txt --exclude app \
+rsync -a --exclude "_cadangan*" --exclude "konten_backup*" --exclude "*.bak*" --exclude windows --exclude tests --exclude .github --exclude "*.cmd" --exclude "*.zip" --exclude __pycache__ --exclude .DS_Store --exclude otak.txt --exclude otak_terjemah.txt --exclude app \
     --exclude "*.scpt" --exclude ikon.png --exclude .git --exclude .gitignore --exclude README.md --exclude donasi.json "$STUDIO/" "$TMP/Contents/Resources/payload/studio/"
 cp "$AI/tts/ref/narator_wanita_66.wav" "$AI/tts/ref/narator_wanita_66.txt" "$TMP/Contents/Resources/payload/tts/ref/"
 cp "$D/pasang/setup.sh" "$D/pasang/mflux-req.txt" "$TMP/Contents/Resources/payload/"

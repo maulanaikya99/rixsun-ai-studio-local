@@ -50,7 +50,9 @@ def main():
             "3d": "3D animated movie style, smooth 3D character animation, cinematic lighting.",
             "realistis": "Realistic live-action cinematic video, natural human motion, 35mm film look.",
         }.get(gv, NASKAH['gaya'].rstrip('.') + '.')
-        pr = f"{prefix} {a['gerak']}"
+        is_film = NASKAH.get("mode") == "film" or os.environ.get("MODE_NASKAH", "").lower() == "film"
+        lip_hint = " Character is actively speaking dialogue with natural lip and jaw movement, expressive facial acting." if is_film else ""
+        pr = f"{prefix}{lip_hint} {a['gerak']}"
         print(f"\n{'=' * 66}\n[{n}/{len(pilih)}] adegan {i} - {a['label']}  ({f} frame = {f / 24:.1f} dtk)\n"
               f"GERAK: {pr}\n{'=' * 66}", flush=True)
         t = time.time()
@@ -66,8 +68,6 @@ def main():
         sisa = (len(pilih) - n) * (time.time() - t) / 60
         print(f"\n>>> adegan {i}: {'OK' if ok else 'GAGAL (kode %d)' % rc} dalam {(time.time() - t) / 60:.1f} mnt | "
               f"selesai {done}/{len(pilih)} | berjalan {(time.time() - t_all) / 60:.0f} mnt | sisa ±{sisa:.0f} mnt", flush=True)
-        if ok:
-            subprocess.run(["open", out])
     print(f"\nVIDEO AI SELESAI: {sum(1 for v in status.values() if v.get('ok'))}/{len(pilih)} klip "
           f"dalam {(time.time() - t_all) / 60:.0f} mnt", flush=True)
 

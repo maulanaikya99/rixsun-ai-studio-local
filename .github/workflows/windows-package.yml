@@ -3,17 +3,9 @@ name: Windows package
 on:
   push:
     branches: [main]
-    paths:
-      - 'windows/**'
-      - 'konten/**'
-      - '.github/workflows/windows-package.yml'
-      - 'README.md'
+    paths: ['windows/**', 'konten/**', 'tests/**', 'Install Windows.cmd', '.github/workflows/windows-package.yml']
   pull_request:
-    paths:
-      - 'windows/**'
-      - 'konten/**'
-      - '.github/workflows/windows-package.yml'
-      - 'README.md'
+    paths: ['windows/**', 'konten/**', 'tests/**', 'Install Windows.cmd', '.github/workflows/windows-package.yml']
   workflow_dispatch:
   release:
     types: [published]
@@ -21,41 +13,108 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   package:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Assemble install package
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: windows/requirements.txt
+      - name: Check installer and frontend
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path windows\install.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+          node --check windows/ui/studio.js
+          if ($LASTEXITCODE) { exit 1 }
+          node tests/ui.cjs
+      - name: Install FFmpeg
         shell: pwsh
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP 'RIXSUN-AI-Studio-Windows'
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item windows (Join-Path $stage 'windows') -Recurse
-          Copy-Item konten (Join-Path $stage 'konten') -Recurse
-          Copy-Item README.md (Join-Path $stage 'README.md')
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'RIXSUN-AI-Studio-Windows.zip') -CompressionLevel Optimal
-      - name: Upload Windows package
-        uses: actions/upload-artifact@v4
+          if (!(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          ffprobe -version
+      - name: Verify Python dependencies on Windows
+        shell: cmd
+        run: |
+          python -m pip install "torch==2.11.0+cpu" "torchvision==0.26.0+cpu" --index-url https://download.pytorch.org/whl/cpu || exit /b 1
+          python -m pip install -r windows/requirements.txt || exit /b 1
+          python -m pip check || exit /b 1
+          python -X utf8 -c "import webview, win32com.client, torch, torchvision, yt_dlp, faster_whisper; from diffusers import StableDiffusionXLPipeline, StableVideoDiffusionPipeline, LTX2ImageToVideoPipeline"
+      - name: Test hardware, gallery, playback, worker and episode recovery
+        run: python -X utf8 -m unittest discover -s tests -v
+      - name: Create and unpack the installation ZIP
+        shell: pwsh
+        run: |
+          python -X utf8 windows/package.py dist
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive -LiteralPath dist/RIXSUN-AI-Studio-Windows.zip -DestinationPath "$env:RUNNER_TEMP\Studio Windows"
+      - name: Test real exports from the extracted package
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath "$env:RUNNER_TEMP\Studio Windows"
+          python -X utf8 "$env:GITHUB_WORKSPACE\tests\render_film.py"
+          if ($LASTEXITCODE) { exit 1 }
+          python -X utf8 -m windows.selftest --seconds 55 --mode edukasi --zoom
+          if ($LASTEXITCODE) { exit 1 }
+          python -X utf8 -m windows.selftest --seconds 60
+          if ($LASTEXITCODE) { exit 1 }
+          $sapi = New-Object -ComObject SAPI.SpVoice
+          if ($sapi.GetVoices().Count -gt 0) {
+            python -X utf8 -m windows.selftest --voice
+            if ($LASTEXITCODE) { exit 1 }
+          } else { Write-Warning 'No SAPI voice on the runner. Local Windows setup tests SAPI.' }
+      - uses: actions/upload-artifact@v4
         with:
           name: RIXSUN-AI-Studio-Windows
-          path: RIXSUN-AI-Studio-Windows.zip
+          path: dist/RIXSUN-AI-Studio-Windows.zip*
           if-no-files-found: error
           retention-days: 30
-  attach-release:
-    if: github.event_name == 'release'
+
+  publish:
     needs: package
+    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && github.event_name != 'pull_request')
     runs-on: windows-latest
     permissions:
       contents: write
       actions: read
     steps:
-      - name: Download Windows package
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: RIXSUN-AI-Studio-Windows
-      - name: Attach package to GitHub release
+      - name: Publish tested Windows download
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload $env:GITHUB_REF_NAME RIXSUN-AI-Studio-Windows.zip --clobber
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $file = 'RIXSUN-AI-Studio-Windows.zip'
+          if ($env:GITHUB_EVENT_NAME -eq 'release') {
+            gh release upload $env:GITHUB_REF_NAME $file "$file.sha256" --clobber
+            exit $LASTEXITCODE
+          }
+          $latest = gh api "repos/$env:GH_REPO/commits/main" --jq .sha
+          if ($LASTEXITCODE) { exit 1 }
+          if ($latest -ne $env:GITHUB_SHA) { throw 'Branch changed during checks. Re-run on main.' }
+          gh release view windows-latest --json url
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload windows-latest $file "$file.sha256" --clobber
+            if ($LASTEXITCODE) { exit 1 }
+            gh release edit windows-latest --notes "Windows x64. Ekstrak ZIP dan jalankan Install Windows.cmd. Commit $env:GITHUB_SHA"
+          } else {
+            gh release create windows-latest $file "$file.sha256" --target $env:GITHUB_SHA --prerelease --latest=false --title 'RIXSUN AI Studio - Windows x64' --notes "Ekstrak ZIP dan jalankan Install Windows.cmd. Commit $env:GITHUB_SHA"
+          }

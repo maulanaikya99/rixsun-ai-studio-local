@@ -1,5 +1,6 @@
-"""Windows YouTube Shorts & AI Studio pipeline (RTX 3060 6GB/12GB CUDA optimized)."""
+"""Windows inference adapters. The script, captions, music and final mix are shared with Mac."""
 import gc
+import hashlib
 import json
 import os
 import re
@@ -7,112 +8,134 @@ import runpy
 import shutil
 import subprocess
 import sys
-import time
-import types
+import tempfile
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
-from PIL import Image, ImageFilter
 
-from windows.brain import Otak, PILIHAN
+from PIL import Image, ImageFilter, ImageOps
+from windows import brain
 
-
-def resource_path(relative):
-    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    return root / relative
-
-
-CONTENT_DIR = resource_path("konten")
-
-STYLE_PRESETS = {
-    "2d": (
-        "Flat 2D vector motion graphic illustration, bold simple geometric shapes, clean icons and infographic elements, "
-        "smooth color gradient background in deep blue and teal with bright orange and yellow accents, minimal, "
-        "no people, no photorealism, not a 3D render, no depth of field, sharp edges"
-    ),
-    "3d": (
-        "High-end 3D Pixar-style animated render, expressive 3D characters, detailed cozy modern environment, "
-        "volumetric cinematic studio lighting, Octane render, Unreal Engine 5 aesthetic, vibrant rich textures, depth of field"
-    ),
-    "realistis": (
-        "Candid realistic photograph, natural authentic Indonesian people and environment, shot on 35mm f/1.8 lens, "
-        "natural daylight, sharp focus, realistic skin texture, cinematic color grading, photorealistic"
-    ),
+ROOT = Path(__file__).resolve().parent.parent
+CONTENT_DIR = ROOT / "konten"
+STYLES = {
+    "2d": "Flat 2D editorial illustration, clear shapes, cinematic composition",
+    "3d": "Expressive cinematic 3D scene, volumetric light, rich textures and depth",
+    "realistis": "Realistic 35mm cinematic photography, natural lighting and authentic physical textures",
 }
 
 
-def _emit(message, callback=None):
-    if callback:
-        callback(message)
-    else:
-        print(message, flush=True)
+def log(message):
+    print(str(message), flush=True)
 
 
-def detect_vram_gb():
-    exe = shutil.which("nvidia-smi")
-    if not exe:
-        return 0
+def read(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def write(path, data):
+    path = Path(path)
+    tmp = path.with_suffix(".partial")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def check_tools():
+    for name in ("ffmpeg", "ffprobe"):
+        if not shutil.which(name):
+            raise RuntimeError(f"{name} tidak ditemukan. Jalankan install.cmd lagi.")
+    for key, values in [("-encoders", ("libx264", "aac")), ("-filters", ("zoompan", "overlay", "loudnorm", "sidechaincompress"))]:
+        listing = run(["ffmpeg", "-hide_banner", key])
+        for required in values:
+            if required not in listing:
+                raise RuntimeError(f"FFmpeg tidak memiliki {required}. Pasang versi lengkap Gyan.FFmpeg.")
+
+
+def run(args, timeout=3600):
+    done = subprocess.run([str(arg) for arg in args], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout)
+    if done.returncode:
+        raise RuntimeError(f"{Path(args[0]).name} gagal ({done.returncode})\n{done.stderr[-900:]}")
+    return done.stdout
+
+
+def probe(path):
+    return json.loads(run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path], 45))
+
+
+def validate_movie(path, final=False, duration=None):
+    data = probe(path)
+    video = next((v for v in data["streams"] if v["codec_type"] == "video"), None)
+    seconds = float(data["format"]["duration"])
+    if not video or seconds <= 0.15 or video["codec_name"] != "h264":
+        raise ValueError(f"Video rusak atau tidak lengkap: {path}")
+    if final:
+        audio = next((v for v in data["streams"] if v["codec_type"] == "audio"), None)
+        if not audio or audio["codec_name"] != "aac" or (video["width"], video["height"]) != (1080, 1920):
+            raise ValueError("Format ekspor tidak sesuai. Diperlukan 1080×1920 H.264 dengan audio AAC.")
+        if video["r_frame_rate"] != "30/1" or abs(float(audio["duration"]) - float(video["duration"])) > 0.25:
+            raise ValueError("Frame rate atau sinkronisasi suara tidak sesuai.")
+        if not Path(path).with_suffix(".youtube.txt").is_file():
+            raise ValueError("Metadata YouTube tidak ditemukan.")
+    if duration and abs(seconds - duration) > 0.25:
+        raise ValueError(f"Durasi MP4 {seconds:.2f} detik berbeda dari target {duration}.")
+    return Path(path)
+
+
+def valid_clip(path):
     try:
-        result = subprocess.run(
-            [exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            check=True, capture_output=True, text=True, errors="replace", timeout=10,
-        )
-        values = [int(line.strip()) for line in result.stdout.splitlines() if line.strip().isdigit()]
-        return max(values, default=0) // 1024
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return 0
+        return Path(path).is_file() and bool(validate_movie(path))
+    except (ValueError, KeyError, RuntimeError, OSError):
+        return False
+
+
+def valid_image(path):
+    try:
+        with Image.open(path) as im:
+            im.verify()
+        return True
+    except (ValueError, OSError, SyntaxError):
+        return False
 
 
 def _clear_cuda():
     gc.collect()
-    try:
+    if "torch" in sys.modules:
         import torch
-        if torch.cuda.is_available():
+        if torch.cuda.is_initialized():
             torch.cuda.empty_cache()
-    except Exception:
-        pass
 
 
-def _run_naskah(project, topic, profile, brain_model, visual_style, callback):
-    script = CONTENT_DIR / "naskah.py"
-    if not script.exists():
-        raise FileNotFoundError(f"Skrip naskah tidak ditemukan: {script}")
-    fake = types.ModuleType("otak")
-    fake.Otak = Otak
-    fake.PILIHAN = PILIHAN
-    previous = sys.modules.get("otak")
-    sys.modules["otak"] = fake
-    old_argv = sys.argv[:]
-    old_env = {k: os.environ.get(k) for k in ("RIXSUN_PROFILE", "RIXSUN_OLLAMA_MODEL", "GAYA_VISUAL")}
-    os.environ["RIXSUN_PROFILE"] = profile
-    os.environ["RIXSUN_OLLAMA_MODEL"] = brain_model
-    os.environ["GAYA_VISUAL"] = visual_style
-    if str(CONTENT_DIR) not in sys.path:
-        sys.path.insert(0, str(CONTENT_DIR))
-    sys.argv = [str(script), str(project), topic]
+def project_dir(root, mode, text, options):
+    title = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", text)
+    title = " ".join(title.split())[:32].strip(" .") or "Proyek"
+    raw = json.dumps([text, mode, options], sort_keys=True, ensure_ascii=False).encode()
+    key = hashlib.sha256(raw).hexdigest()[:12]
+    return Path(root) / mode / f"{title}_{key}"
+
+
+def _windows_sapi(text, destination, settings, gender):
+    import win32com.client
+    voice = win32com.client.Dispatch("SAPI.SpVoice")
+    stream = win32com.client.Dispatch("SAPI.SpFileStream")
+    voices = voice.GetVoices()
+    if not voices.Count:
+        raise RuntimeError("Pasang suara Windows terlebih dahulu.")
+    def rank(v):
+        def value(name):
+            try:
+                return v.GetAttribute(name).lower()
+            except Exception:
+                return ""
+        return (v.Id == settings.get("sapi_voice_id"), "421" in value("Language"), value("Gender") == gender)
+    voice.Voice = max([voices.Item(i) for i in range(voices.Count)], key=rank)
+    stream.Open(str(destination), 3, False)
     try:
-        _emit(f"[1/5] Menulis naskah & riset (gaya: {visual_style})...", callback)
-        runpy.run_path(str(script), run_name="__main__")
+        voice.AudioOutputStream = stream
+        voice.Speak(text, 16)  # SVSFIsNotXML
     finally:
-        Otak().unload()
-        sys.argv = old_argv
-        if previous is None:
-            sys.modules.pop("otak", None)
-        else:
-            sys.modules["otak"] = previous
-        for k, v in old_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
-
-def _seconds(path):
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-        check=True, capture_output=True, text=True, errors="replace",
-    )
-    return float(result.stdout.strip())
+        stream.Close()
 
 
 def _voice_studio(text, destination, settings):
@@ -141,335 +164,344 @@ def _voice_studio(text, destination, settings):
         raise RuntimeError("VoiceStudio tidak ditemukan di localhost:3900. Jalankan aplikasinya dulu.") from exc
 
 
-def _windows_sapi(text, destination, settings):
-    try:
-        import pyttsx3
-    except ImportError as exc:
-        raise RuntimeError("Windows SAPI belum siap. Jalankan kembali install.cmd.") from exc
-    engine = pyttsx3.init()
-    engine.setProperty("rate", int(settings.get("sapi_rate", 165)))
-    voice_id = str(settings.get("sapi_voice_id", "")).strip()
-    if voice_id:
-        engine.setProperty("voice", voice_id)
-    engine.save_to_file(text, str(destination))
-    engine.runAndWait()
-    engine.stop()
-    if not destination.exists() or destination.stat().st_size < 1000:
-        raise RuntimeError("Windows tidak menghasilkan audio. Pasang voice Bahasa Indonesia di Pengaturan Windows.")
-
-
-def _make_audio(project, settings, callback):
-    data = json.loads((project / "naskah.json").read_text(encoding="utf-8"))
-    scenes = data.get("adegan", [])
+def _make_audio(project, settings, target=None, speaker=None):
+    from konten.lafal import lafal
+    scenes = read(project / "naskah.json")["adegan"]
     if not scenes:
-        raise ValueError("Naskah tidak berisi adegan.")
+        raise ValueError("Naskah kosong.")
     out = project / "suara"
     takes = out / "takes"
     takes.mkdir(parents=True, exist_ok=True)
-    backend = settings.get("tts_backend", "sapi")
-    clips, durations = [], []
-    for index, scene in enumerate(scenes, 1):
-        text = str(scene.get("narasi", "")).strip()
-        if not text:
-            raise ValueError(f"Adegan {index} tidak memiliki narasi.")
-        path = takes / f"s{index:02d}.wav"
-        if not path.exists():
-            _emit(f"[2/5] Narasi adegan {index}/{len(scenes)}...", callback)
-            if backend == "voicestudio":
-                _voice_studio(text, path, settings)
-            else:
-                _windows_sapi(text, path, settings)
-        clips.append(path)
-        durations.append(_seconds(path))
+    lengths = []
+    source = out / "raw.wav"
+    with wave.open(str(source), "wb") as result:
+        result.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        for i, scene in enumerate(scenes, 1):
+            text = lafal(scene["narasi"].strip())
+            gender = scene.get("gender", "female")
+            key = f"s{i:02d}"
+            dest = takes / (key + ".wav")
+            log(f"[2/5] Suara {i}/{len(scenes)} · {scene.get('tokoh', 'Narator')}")
+            if not dest.exists():
+                raw = takes / (key + "_raw.wav")
+                raw.unlink(missing_ok=True)
+                if speaker:
+                    speaker(text, raw, gender)
+                elif settings.get("tts_backend") == "voicestudio":
+                    voice = settings.get("voice_" + gender) or settings.get("voice_profile")
+                    _voice_studio(text, raw, dict(settings, voice_profile=voice or ""))
+                else:
+                    _windows_sapi(text, raw, settings, gender)
+                tmp = takes / (key + ".pending.wav")
+                run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-ar", 48000, "-ac", 1, "-c:a", "pcm_s16le", tmp])
+                with wave.open(str(tmp), "rb") as w:
+                    if w.getnframes() < 2400:
+                        raise ValueError(f"Suara adegan {i} kosong.")
+                tmp.replace(dest)
+                raw.unlink(missing_ok=True)
+            with wave.open(str(dest), "rb") as w:
+                samples = w.readframes(w.getnframes())
+            if not any(samples):
+                dest.unlink(missing_ok=True)
+                raise ValueError(f"Suara adegan {i} hening. Cek profil suara lalu coba lagi.")
+            result.writeframes(samples)
+            lengths.append(len(samples) / 96000)
+            if i < len(scenes):
+                result.writeframes(b"\0" * (21600 * 2))
+    raw_seconds = sum(lengths) + 0.45 * (len(scenes) - 1)
+    spoken = target - 1.8 if target else raw_seconds
+    rate = raw_seconds / spoken
+    filters = []
+    while rate < 0.5:
+        filters.append("atempo=0.5")
+        rate *= 2
+    while rate > 2:
+        filters.append("atempo=2")
+        rate /= 2
+    filters.extend([f"atempo={rate:.8f}", f"apad=whole_dur={spoken:.6f}", f"atrim=duration={spoken:.6f}"])
+    run(["ffmpeg", "-v", "error", "-y", "-i", source, "-af", ",".join(filters), "-ar", 48000, out / "narasi.wav"])
+    source.unlink(missing_ok=True)
+    timing, words, t = [], {}, 0
+    for i, (scene, duration) in enumerate(zip(scenes, lengths), 1):
+        key = f"s{i:02d}"
+        start, end = t * spoken / raw_seconds, (t + duration) * spoken / raw_seconds
+        narration = scene["narasi"]
+        text = lafal(narration)
+        timing.append(dict(key=key, mulai=start, selesai=end, teks=narration, ucapan=text))
+        parts = text.split()
+        words[key] = [[word, start + (end-start)*j/len(parts), start + (end-start)*(j+1)/len(parts)]
+                      for j, word in enumerate(parts)]
+        t += duration + 0.45
+    write(out / "adegan.json", timing)
+    write(out / "kata.json", words)
 
-    silence = takes / "jeda.wav"
-    subprocess.run([
-        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
-        "-t", "0.45", "-c:a", "pcm_s16le", str(silence),
-    ], check=True, capture_output=True)
-    parts = []
-    for index, clip in enumerate(clips):
-        parts.append(clip)
-        if index < len(clips) - 1:
-            parts.append(silence)
-    command = ["ffmpeg", "-v", "error", "-y"]
-    for part in parts:
-        command.extend(["-i", str(part)])
-    labels = "".join(f"[{i}:a]" for i in range(len(parts)))
-    graph = f"{labels}concat=n={len(parts)}:v=0:a=1[out]"
-    narration = out / "narasi.wav"
-    command.extend(["-filter_complex", graph, "-map", "[out]", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(narration)])
-    subprocess.run(command, check=True, capture_output=True)
 
-    adg, kata, t = [], {}, 0.0
-    gap = 0.45
-    for index, (scene, duration) in enumerate(zip(scenes, durations), 1):
-        key = f"s{index:02d}"
-        start, end = t, t + duration
-        narration_text = str(scene.get("narasi", "")).strip()
-        adg.append({"key": key, "mulai": round(start, 3), "selesai": round(end, 3),
-                    "teks": narration_text, "ucapan": narration_text})
-        words = narration_text.split()
-        n = max(1, len(words))
-        kata[key] = [[word, round(start + duration * i / n, 3), round(start + duration * (i + 1) / n, 3)]
-                     for i, word in enumerate(words)]
-        t = end + (gap if index < len(clips) else 0)
-    (out / "adegan.json").write_text(json.dumps(adg, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out / "kata.json").write_text(json.dumps(kata, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def _image_pipeline(profile):
+def _image_pipeline(profile, flux_dir="", cuda=True):
     import torch
     from diffusers import DiffusionPipeline
-
-    is_cuda = torch.cuda.is_available()
-    dtype = torch.float16 if is_cuda else torch.float32
-    model_id = "stabilityai/stable-diffusion-xl-base-1.0" if profile == "standard" else "stabilityai/sdxl-turbo"
-    options = {"torch_dtype": dtype, "use_safetensors": True}
-    if is_cuda:
+    gpu = cuda and torch.cuda.is_available()
+    dtype = torch.float16 if gpu else torch.float32
+    model = "stabilityai/stable-diffusion-xl-base-1.0" if profile == "standard" else "stabilityai/sdxl-turbo"
+    options = {"use_safetensors": True}
+    if flux_dir:
+        model = flux_dir
+        options["local_files_only"] = True
+        dtype = torch.bfloat16 if gpu and torch.cuda.is_bf16_supported() else torch.float32
+    elif gpu:
         options["variant"] = "fp16"
-    pipeline = DiffusionPipeline.from_pretrained(model_id, **options)
-    if is_cuda:
-        pipeline.enable_model_cpu_offload()
+    log(f"[3/5] Model gambar · {model}")
+    pipe = DiffusionPipeline.from_pretrained(model, torch_dtype=dtype, **options)
+    if gpu:
+        pipe.enable_model_cpu_offload()
     else:
-        pipeline.to("cpu")
-    pipeline.enable_attention_slicing()
-    return pipeline, model_id
-
-
-def _prompt(scene, visual_style="realistis"):
-    style = STYLE_PRESETS.get(visual_style, STYLE_PRESETS["2d"])
-    return f"{style}. {scene.get('gambar', '')}. Vertical 9:16 composition. No text, letters, logos, or watermark."
-
-
-def _generate_images(project, profile, visual_style, callback):
-    data = json.loads((project / "naskah.json").read_text(encoding="utf-8"))
-    output = project / "adegan"
-    output.mkdir(exist_ok=True)
-    todo = [(index, scene) for index, scene in enumerate(data["adegan"], 1)
-            if not (output / f"s{index:02d}.png").exists()]
-    if not todo:
-        _emit("Semua gambar adegan sudah ada, dilewati.", callback)
-        return
-    _emit(f"[3/5] Memuat model gambar lokal (gaya: {visual_style})...", callback)
-    pipe, model_id = _image_pipeline(profile)
-    _emit(f"Model gambar: {model_id}", callback)
-    for index, scene in todo:
-        _emit(f"Membuat gambar {index}/{len(data['adegan'])}: {scene.get('label', '')}", callback)
-        steps, guidance = (24, 5.0) if profile == "standard" else (4, 0.0)
-        width, height = (768, 1344) if profile == "standard" else (512, 768)
-        result = pipe(prompt=_prompt(scene, visual_style), width=width, height=height,
-                      num_inference_steps=steps, guidance_scale=guidance)
-        result.images[0].save(output / f"s{index:02d}.png")
-        del result
-        _clear_cuda()
-    del pipe
-    _clear_cuda()
-
-
-def generate_single_image(prompt, destination, profile="lite", arah="tegak", visual_style=None, callback=None):
-    pipe, model_id = _image_pipeline(profile)
-    _emit(f"Model gambar: {model_id}", callback)
-    steps, guidance = (24, 5.0) if profile == "standard" else (4, 0.0)
-    if arah == "mendatar":
-        width, height = (1344, 768) if profile == "standard" else (768, 512)
-    elif arah == "kotak":
-        width, height = (1024, 1024) if profile == "standard" else (768, 768)
-    else:
-        width, height = (768, 1344) if profile == "standard" else (512, 768)
-    full_prompt = f"{STYLE_PRESETS[visual_style]}. {prompt}" if visual_style in STYLE_PRESETS else prompt
-    result = pipe(prompt=full_prompt, width=width, height=height,
-                  num_inference_steps=steps, guidance_scale=guidance)
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    result.images[0].save(destination)
-    del result, pipe
-    _clear_cuda()
-    return destination
-
-
-def _svd_pipeline():
-    import torch
-    from diffusers import StableVideoDiffusionPipeline
-
-    if not torch.cuda.is_available():
-        raise RuntimeError("GPU NVIDIA CUDA diperlukan untuk Video AI (Stable Video Diffusion).")
-    model_id = "stabilityai/stable-video-diffusion-img2vid-xt"
-    pipe = StableVideoDiffusionPipeline.from_pretrained(
-        model_id, torch_dtype=torch.float16, variant="fp16"
-    )
-    pipe.enable_model_cpu_offload()
-    if hasattr(pipe, "unet"):
-        pipe.unet.enable_forward_chunking(chunk_size=1, dim=1)
-    if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
-        pipe.vae.enable_slicing()
+        pipe.to("cpu")
+    if hasattr(pipe, "enable_vae_tiling"):
+        pipe.enable_vae_tiling()
     return pipe
 
 
-def _save_frames_mp4(frames, destination, fps=6):
-    tmp_dir = Path(destination).parent / f"_frames_{int(time.time() * 1000)}"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        for idx, frame in enumerate(frames):
-            frame.save(tmp_dir / f"f_{idx:04d}.png")
-        subprocess.run([
-            "ffmpeg", "-v", "error", "-y", "-framerate", str(fps),
-            "-i", str(tmp_dir / "f_%04d.png"),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(destination)
-        ], check=True, capture_output=True)
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-def animate_image_to_video(image_path, destination, seconds=4, motion_bucket=120, callback=None):
-    import torch
-    src = Path(image_path)
-    if not src.exists():
-        raise FileNotFoundError(f"Gambar tidak ditemukan: {src}")
-    im = Image.open(src).convert("RGB")
-    w, h = im.size
-    low_vram = 0 < detect_vram_gb() <= 6
-    if h > w:
-        tw, th = (384, 640) if low_vram else (576, 1024)
-    elif w > h:
-        tw, th = (640, 384) if low_vram else (1024, 576)
-    else:
-        tw, th = (512, 512) if low_vram else (768, 768)
-    im_resized = im.resize((tw, th), Image.Resampling.LANCZOS)
-    _emit(f"Memuat Stable Video Diffusion (RTX CUDA) untuk {src.name} ({tw}x{th})...", callback)
-    pipe = _svd_pipeline()
-    num_frames = 14 if low_vram else (25 if int(seconds) >= 4 else 14)
-    fps = 6 if num_frames == 14 else 7
-    frames = pipe(
-        im_resized,
-        num_frames=num_frames,
-        decode_chunk_size=1 if low_vram else 4,
-        motion_bucket_id=motion_bucket,
-        noise_aug_strength=0.02,
-        generator=torch.manual_seed(42),
-    ).frames[0]
-    dst = Path(destination)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    _save_frames_mp4(frames, dst, fps=fps)
-    del frames, pipe
-    _clear_cuda()
-    return dst
-
-
-def _generate_ai_clips(project, callback):
-    import torch
-    data = json.loads((project / "naskah.json").read_text(encoding="utf-8"))
-    klip_dir = project / "klip"
-    klip_dir.mkdir(exist_ok=True)
-    status_path = klip_dir / "status.json"
-    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
-    scenes = data.get("adegan", [])
-    todo = [i for i in range(1, len(scenes) + 1) if not (status.get(f"s{i:02d}", {}).get("ok") and (klip_dir / f"s{i:02d}.mp4").exists())]
+def generate_images(tasks, settings, aspect="tegak"):
+    todo = [(text, path) for text, path in tasks if not valid_image(path)]
     if not todo:
-        _emit("Semua klip Video AI sudah ada, dilewati.", callback)
         return
-    low_vram = 0 < detect_vram_gb() <= 6
-    tw, th = (384, 640) if low_vram else (576, 1024)
-    n_frames = 14 if low_vram else 25
-    fps_out = 6 if low_vram else 7
-    _emit(f"[4/5] Memuat model Video AI (SVD {tw}x{th}, {n_frames} frame)...", callback)
-    pipe = _svd_pipeline()
-    for i in todo:
-        key = f"s{i:02d}"
-        src = project / "adegan" / f"{key}.png"
-        out = klip_dir / f"{key}.mp4"
-        _emit(f"Menganimasikan adegan {i}/{len(scenes)}...", callback)
-        t0 = time.time()
-        im = Image.open(src).convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
-        frames = pipe(
-            im,
-            num_frames=n_frames,
-            decode_chunk_size=1 if low_vram else 4,
-            motion_bucket_id=120,
-            noise_aug_strength=0.02,
-            generator=torch.manual_seed(42 + i),
-        ).frames[0]
-        _save_frames_mp4(frames, out, fps=fps_out)
-        del frames
-        _clear_cuda()
-        status[key] = {"ok": True, "detik": round(time.time() - t0), "frames": n_frames}
-        status_path.write_text(json.dumps(status, indent=1), encoding="utf-8")
-    del pipe
-    _clear_cuda()
-
-
-def upscale_image_file(image_path, destination=None, scale=2, callback=None):
-    src = Path(image_path)
-    if not src.exists():
-        raise FileNotFoundError(f"File tidak ditemukan: {src}")
-    dst = Path(destination) if destination else src.with_name(f"{src.stem}_{scale}x.png")
-    _emit(f"Memperbesar gambar {scale}x: {src.name}...", callback)
-    im = Image.open(src).convert("RGB")
-    w, h = im.size
-    up = im.resize((w * scale, h * scale), Image.Resampling.LANCZOS)
-    up = up.filter(ImageFilter.UnsharpMask(radius=1.4, percent=125, threshold=2))
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    up.save(dst, format="PNG")
-    return dst
-
-
-def _run_assembly(project, callback):
-    script = CONTENT_DIR / "rakit.py"
-    if str(CONTENT_DIR) not in sys.path:
-        sys.path.insert(0, str(CONTENT_DIR))
-    old_argv = sys.argv[:]
-    old_font = os.environ.get("RIXSUN_FONT_PATH")
-    os.environ["RIXSUN_FONT_PATH"] = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arialbd.ttf")
-    sys.argv = [str(script), str(project)]
+    profile = settings["profile"]
+    flux = settings.get("flux_dir", "")
+    large = profile == "standard" or flux
+    dims = (768, 1344) if large else (504, 896)
+    w, h = {"kotak": (1024, 1024) if large else (640, 640), "mendatar": dims[::-1]}.get(aspect, dims)
+    pipe = _image_pipeline(profile, flux, settings.get("cuda", True))
     try:
-        _emit("[5/5] Merakit MP4 vertikal dengan subtitle, narasi, dan musik...", callback)
-        runpy.run_path(str(script), run_name="__main__")
-    except SystemExit as exc:
-        if exc.code not in (None, 0):
-            raise RuntimeError(str(exc.code)) from exc
+        for i, (text, path) in enumerate(todo, 1):
+            log(f"[3/5] Gambar {i}/{len(todo)}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            prompt = f"{STYLES[settings['visual_style']]}. {text}. No lettering or watermark."
+            steps, guidance = (24, 5.0) if profile == "standard" and not flux else (4, 0.0)
+            result = pipe(prompt=prompt, width=w, height=h, num_inference_steps=steps, guidance_scale=guidance)
+            if not result.images or result.images[0] is None:
+                raise RuntimeError(f"Gambar {i} tidak dihasilkan. Ubah deskripsi lalu ulangi.")
+            tmp = path.with_suffix(".partial")
+            result.images[0].save(tmp, format="PNG")
+            tmp.replace(path)
+            del result
     finally:
-        sys.argv = old_argv
-        if old_font is None:
-            os.environ.pop("RIXSUN_FONT_PATH", None)
+        del pipe
+        _clear_cuda()
+
+
+def upscale_image_file(image_path, destination):
+    with Image.open(image_path) as image:
+        im = ImageOps.exif_transpose(image).convert("RGB")
+        up = im.resize((im.width*2, im.height*2), Image.Resampling.LANCZOS)
+        up.filter(ImageFilter.UnsharpMask(radius=1.4, percent=125, threshold=2)).save(destination, format="PNG")
+    return destination
+
+
+def motion_pipe(settings):
+    import torch
+    if not torch.cuda.is_available():
+        raise RuntimeError("Video AI memerlukan CUDA. Pilih Cepat untuk memakai gerak kamera.")
+    if settings.get("ltx_dir"):
+        from diffusers import LTX2ImageToVideoPipeline
+        pipe = LTX2ImageToVideoPipeline.from_pretrained(settings["ltx_dir"], torch_dtype=torch.bfloat16, local_files_only=True)
+        pipe.vae.enable_tiling()
+    else:
+        from diffusers import StableVideoDiffusionPipeline
+        pipe = StableVideoDiffusionPipeline.from_pretrained("stabilityai/stable-video-diffusion-img2vid-xt",
+                                                            torch_dtype=torch.float16, variant="fp16")
+        pipe.unet.enable_forward_chunking()
+    pipe.enable_model_cpu_offload()
+    return pipe
+
+
+def animate(pipe, src, out, seconds, settings, prompt=""):
+    from PIL import ImageOps
+    with Image.open(src) as original:
+        im = ImageOps.exif_transpose(original).convert("RGB")
+    low = settings["profile"] == "lite" and not settings.get("ltx_dir")
+    size = (384, 672) if low else (576, 1024)
+    if im.width > im.height:
+        size = size[::-1]
+    if im.width == im.height:
+        size = (512, 512) if low else (768, 768)
+    image = ImageOps.fit(im, size, Image.Resampling.LANCZOS)
+    tmp = out.with_suffix(".pending.mp4")
+    if pipe is None:
+        with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+            base = Path(temp) / "still.png"
+            image.save(base)
+            count = seconds * 24
+            vf = f"scale=iw*2:ih*2,zoompan=z='1+0.1*on/{count}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={count}:s={size[0]}x{size[1]}:fps=24"
+            run(["ffmpeg", "-v", "error", "-y", "-i", base, "-vf", vf, "-frames:v", count, "-c:v", "libx264", "-pix_fmt", "yuv420p", tmp])
+    else:
+        if settings.get("ltx_dir"):
+            frames = pipe(image=image, prompt=prompt, width=size[0], height=size[1], num_frames=seconds*24+1,
+                          frame_rate=24.0, output_type="pil", return_dict=False)[0][0]
         else:
-            os.environ["RIXSUN_FONT_PATH"] = old_font
+            frames = pipe(image, width=size[0], height=size[1], num_frames=14 if low else 25,
+                          decode_chunk_size=1 if low else 4, motion_bucket_id=120, noise_aug_strength=0.02).frames[0]
+        with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+            for i, frame in enumerate(frames):
+                frame.save(Path(temp) / f"{i:04d}.png")
+            run(["ffmpeg", "-v", "error", "-y", "-framerate", f"{len(frames)}/{seconds}", "-i",
+                 Path(temp) / "%04d.png", "-vf", "fps=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", tmp])
+    validate_movie(tmp, duration=seconds)
+    tmp.replace(out)
+    return out
 
 
-def run_pipeline(topic, output_root, settings=None, callback=None):
-    settings = settings or {}
-    profile = settings.get("profile", "lite")
-    visual_style = settings.get("visual_style", "realistis")
-    motion_mode = settings.get("motion_mode", "fast")
-    brain_model = settings.get("brain_model", "gemma3:12b" if profile == "standard" else "gemma3:4b")
-    safe = re.sub(r'[\/:*?"<>| -]+', " ", topic).strip()[:60] or "Konten"
-    project = Path(output_root).expanduser() / safe
+def assemble(project, target):
+    env = dict(os.environ, DURASI_TARGET=str(target), MODE_NASKAH=read(project / "naskah.json").get("mode", "edukasi"))
+    log("[5/5] Merakit video, takarir, musik dan metadata")
+    subprocess.run([sys.executable, "-X", "utf8", "-u", str(CONTENT_DIR / "rakit.py"), str(project)],
+                   env=env, check=True)
+    movies = sorted(project.glob("*.mp4"), key=lambda path: path.stat().st_mtime_ns)
+    if not movies:
+        raise RuntimeError("MP4 tidak ditemukan.")
+    return validate_movie(movies[-1], final=True, duration=target)
+
+
+def complete(path):
+    try:
+        folder = Path(path)
+        proof = read(folder / "selesai.json")
+        return validate_movie(folder / proof["file"], final=True, duration=proof["duration"])
+    except (ValueError, KeyError, RuntimeError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def render_project(project, settings, target):
+    project = Path(project)
+    cached = complete(project)
+    if cached:
+        warning = read(project / "selesai.json").get("warning")
+        if warning:
+            log(warning)
+        log(f"Hasil terverifikasi · {cached.name}")
+        return cached
+    script = read(project / "naskah.json")
+    log("@script " + json.dumps(script, ensure_ascii=False))
+    _make_audio(project, settings, target)
+    images = [(a["gambar"], project / "adegan" / f"s{i:02d}.png") for i, a in enumerate(script["adegan"], 1)]
+    generate_images(images, settings)
+    clips = project / "klip"
+    clips.mkdir(exist_ok=True)
+    status = {}
+    warning = ""
+    if settings.get("motion_mode") == "ai":
+        log("[4/5] Memuat model video")
+        pipe = None
+        try:
+            for i, (_, src) in enumerate(images, 1):
+                dst = clips / f"{src.stem}.mp4"
+                log(f"[4/5] Klip {i}/{len(images)}")
+                if not valid_clip(dst):
+                    if pipe is None:
+                        pipe = motion_pipe(settings)
+                    animate(pipe, src, dst, 5, settings, script["adegan"][i-1]["gerak"])
+                status[src.stem] = {"ok": True}
+        except Exception as error:
+            if not settings.get("allow_zoom", True):
+                raise
+            warning = f"PERINGATAN · Video AI gagal. {len(images)-len(status)} adegan memakai zoom."
+            log(f"{warning} {error}")
+        finally:
+            del pipe
+            _clear_cuda()
+    else:
+        log("[4/5] Gerak kamera")
+    write(clips / "status.json", status)
+    movie = assemble(project, target)
+    write(project / "selesai.json", dict(file=movie.name, duration=target, clips=len(status), warning=warning))
+    return movie
+
+
+def run_pipeline(topic, output_root, settings, callback=None):
+    """Run in a separate worker process so model imports and argv never alter the UI."""
+    mode = settings["mode"]
+    target = int(settings.get("seconds", 30)) if mode == "film" else (60 if mode == "series" else 55)
+    key = {k: v for k, v in settings.items() if k not in ("lang", "hardware", "output_root", "cuda")}
+    for field in ("source",):
+        if settings.get(field):
+            key["source_stamp"] = Path(settings[field]).stat().st_mtime_ns
+    if mode == "perbesar":
+        key["stamps"] = [Path(path).stat().st_mtime_ns for path in settings["files"]]
+    project = project_dir(output_root, mode, topic, key)
     project.mkdir(parents=True, exist_ok=True)
-    log_path = project / "proses.log"
+    log("@project " + str(project))
+    if mode == "perbesar":
+        for i, path in enumerate(settings["files"], 1):
+            log(f"[1/1] Perbesar {i}/{len(settings['files'])}")
+            result = upscale_image_file(path, project / f"{i:02d}_{Path(path).stem[:42]}_2x.png")
+        return result
+    if mode == "gambar":
+        tasks = [(topic, project / f"gambar_{i}.png") for i in range(1, int(settings.get("count", 1)) + 1)]
+        generate_images(tasks, settings, settings.get("aspect", "tegak"))
+        return tasks[0][1]
+    check_tools()
+    if mode == "video":
+        source = Path(settings["source"])
+        result = project / "video.mp4"
+        seconds = int(settings.get("seconds", 4))
+        if settings.get("motion_mode") == "ai":
+            try:
+                log("[1/2] Memuat model video")
+                return animate(motion_pipe(settings), source, result, seconds, settings, topic)
+            except Exception as error:
+                if not settings.get("allow_zoom", True):
+                    raise
+                log(f"PERINGATAN · Video AI gagal. Menggunakan zoom. {error}")
+        log("[2/2] Gerak kamera")
+        return animate(None, source, result, seconds, settings, topic)
 
-    def logged(message):
-        with log_path.open("a", encoding="utf-8") as log:
-            log.write(message + "
-")
-        _emit(message, callback)
+    os.environ.update(MODE_NASKAH="film" if mode in ("film", "series") else "edukasi",
+                      DURASI_TARGET=str(target), ADEGAN="4" if target == 30 else "8",
+                      TOTAL_PART=str(settings.get("parts", 30)), GAYA_VISUAL=settings["visual_style"],
+                      RIXSUN_OLLAMA_MODEL=settings["brain_model"], RIXSUN_PROFILE=settings["profile"])
+    sys.modules["otak"] = brain
+    sys.path.insert(0, str(CONTENT_DIR))
+    log("[1/5] Menyiapkan naskah")
+    def render(folder, duration):
+        if mode == "reverse":
+            write(Path(folder) / "target.json", {"duration": duration})
+        return render_project(Path(folder), settings, duration)
+    if mode == "reverse":
+        if (movie := complete(project)):
+            return movie
+        if (project / "naskah.json").exists() and (project / "target.json").exists():
+            return render(project, read(project / "target.json")["duration"])
+    if mode in ("series", "reverse"):
+        sys.argv = [mode, str(project), settings["visual_style"], settings["motion_mode"], settings.get("source") or topic]
+        if mode == "series":
+            import series_runner
+            series_runner.main(render=render, completed=complete)
+            results = [complete(project / f"Part_{n:02d}") for n in range(1, int(settings["parts"]) + 1)]
+            if not all(results):
+                raise RuntimeError("Belum semua episode terverifikasi. Jalankan ulang untuk melanjutkan.")
+            return results[-1]
+        import reverse_runner
+        return reverse_runner.main(render=render)
+    if not (project / "naskah.json").is_file():
+        script = CONTENT_DIR / "naskah.py"
+        sys.argv = [str(script), str(project), topic]
+        try:
+            runpy.run_path(str(script), run_name="__main__")
+        finally:
+            brain.Otak().unload()
+    return render(project, target)
 
-    logged(f"Konten otomatis: {topic}")
-    logged(f"Gaya: {visual_style} | Gerak: {motion_mode} | Profil: {profile} | Otak: {brain_model}")
-    if not (project / "naskah.json").exists():
-        _run_naskah(project, topic, profile, brain_model, visual_style, logged)
-    else:
-        logged("Naskah sudah ada, dipakai kembali.")
-    if not (project / "suara" / "narasi.wav").exists():
-        _make_audio(project, settings, logged)
-    else:
-        logged("Narasi sudah ada, dipakai kembali.")
-    _generate_images(project, profile, visual_style, logged)
-    if motion_mode == "ai":
-        _generate_ai_clips(project, logged)
-    else:
-        logged("[4/5] Video AI dilewati (mode Cepat: gerak zoom kamera halus).")
-    _run_assembly(project, logged)
-    results = sorted(project.glob("*.mp4"), key=lambda item: item.stat().st_mtime, reverse=True)
-    if not results:
-        raise RuntimeError("Proses selesai tetapi MP4 tidak ditemukan.")
-    logged(f"SELESAI: {results[0]}")
-    return results[0]
+
+def main():
+    job = json.load(sys.stdin)
+    settings = job["settings"]
+    root = Path(settings["output_root"])
+    root.mkdir(exist_ok=True, parents=True)
+    if shutil.disk_usage(root).free < 1024**3:
+        raise RuntimeError("Ruang kosong kurang dari 1 GB. Kosongkan penyimpanan sebelum melanjutkan.")
+    result = run_pipeline(job["text"], root, settings)
+    if not result or not Path(result).is_file():
+        raise RuntimeError("Hasil belum tersimpan.")
+    log("@result " + str(result))
+
+
+if __name__ == "__main__":
+    main()

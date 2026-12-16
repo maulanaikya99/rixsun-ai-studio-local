@@ -3,6 +3,8 @@ setlocal
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1"
 if errorlevel 1 (
   echo.
-  echo Setup did not finish. Read the message above, fix the item, and run install.cmd again.
+  echo Pemasangan belum selesai. Periksa pesan di atas lalu coba lagi.
   pause
+  exit /b 1
 )
+exit /b 0

@@ -8,6 +8,7 @@ import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from otak import Otak, PILIHAN
 
+MODE_NASKAH = os.environ.get("MODE_NASKAH", "edukasi").lower()
 DURASI_TARGET = int(os.environ.get("DURASI_TARGET", "55"))
 N = int(os.environ.get("ADEGAN", "4" if DURASI_TARGET <= 35 else "8"))
 KATA_MIN = int(DURASI_TARGET * 1.55)
@@ -67,6 +68,38 @@ Reply with JSON only, no explanation:
 {{"judul": "...", "judul_youtube": "...", "deskripsi_youtube": "...", "hashtag": ["#..."], "tag": ["..."],
 "gaya": "...", "adegan": [{{"label": "...", "narasi": "...", "gambar": "...", "gerak": "..."}}]}}"""
 
+ATURAN_FILM = f"""You are a visionary short-film director and screenwriter for Indonesian vertical short films (TikTok & YouTube Shorts, 9:16).
+Write one cinematic, emotionally gripping {N}-scene short film based on this story premise: "{{topik}}".
+Aim for about {DURASI_TARGET} seconds in total, including brief atmospheric pauses.
+
+CRITICAL DIALOGUE & CHARACTER RULE:
+- This film MUST be driven by direct spoken DIALOGUE between characters (e.g., 2 to 3 distinct characters talking to each other), NOT a behind-the-scenes narrator or voiceover!
+- Every scene must show a specific character speaking their line directly in the scene ("shot/reverse-shot" cinematography).
+- Define consistent character names (e.g., "Raka", "Sari", "Pak Hendra") and assign each character a fixed gender ("male" or "female").
+
+Rules:
+- Exactly {N} scenes forming a cohesive, easy-to-follow dramatic story arc:
+  SCENE 1 MUST BE THE STORYTELLER NARRATOR ("tokoh": "Narator", "gender": "male"): the narrator warmly and dramatically introduces the setting, the main characters, and the core conflict so viewers immediately understand the story context.
+  SCENES 2 TO {N} MUST BE DIRECT CHARACTER DIALOGUE: back-and-forth spoken conversation between characters that directly continues the narrator's opening, escalating tension and ending with a sharp climax or cliffhanger.
+- "tokoh": "Narator" for scene 1, and exact character name speaking for scenes 2..{N}.
+- "gender": strictly "male" or "female", matching the speaking character's gender consistently across all scenes.
+- "narasi": for scene 1, engaging Indonesian storytelling narration; for scenes 2..{N}, natural spoken Indonesian dialogue delivered by "tokoh" (do NOT put character's name inside the text), around {KATA_ADEGAN_MIN}-{KATA_ADEGAN_MAX} words per scene. Keep total around {KATA_MIN}-{KATA_MAX} words.
+- "label": short 1-2 word scene beat in Indonesian (e.g. "Prolog Keraton", "Pertemuan"), max 3 words.
+- "gambar": an English cinematic visual prompt matching ({{gaya_instruksi}}), 35-65 words: for scene 1 use a cinematic wide establishing shot of the setting and characters; for scenes 2..{N} use varied movie camera framing (medium full shot knees-up, over-the-shoulder two-shot, or medium shot waist-up — NEVER extreme face-only close-up) showing body language, period-accurate attire, and detailed background.
+  KEEP STRICT CONTINUITY: repeat the exact physical appearance (age, Indonesian ethnicity, hair, clothing, facial traits) of each character identically every time they appear.
+  No text, no letters, no logos, no brand names.
+- "gerak": an English prompt for an image-to-video model, 15-35 words, describing ONLY what moves: the speaking character talking with natural lip movements, facial expression, head nod, gestures, and subtle camera motion. Present tense.
+- "gaya": one English sentence describing the consistent visual style ({{gaya_singkat}}) shared by ALL scenes.
+- "judul": a dramatic Indonesian short-film title, max 4 words.
+- "judul_youtube": a compelling Indonesian title for TikTok & YouTube Shorts, max 70 characters, no all-caps spam.
+- "deskripsi_youtube": 2-3 atmospheric Indonesian sentences teasing the story without spoiling the ending.
+- "hashtag": an array of 2-3 relevant Indonesian hashtags starting with # (e.g. #FilmPendek, #DramaPendek). No generic #viral or #fyp.
+- "tag": an array of 5-8 relevant search tags, each a short phrase.
+
+Reply with JSON only, no explanation:
+{{"judul": "...", "judul_youtube": "...", "deskripsi_youtube": "...", "hashtag": ["#..."], "tag": ["..."],
+"gaya": "...", "adegan": [{{"label": "...", "tokoh": "...", "gender": "male", "narasi": "...", "gambar": "...", "gerak": "..."}}]}}"""
+
 CEK = """You are a strict fact-checker and editor for an Indonesian educational video.
 The video is about "{inti}". The video's visual format (motion graphic, animation, video) is NOT the subject.
 
@@ -92,19 +125,26 @@ Reply with JSON only: {{"perbaikan": [{{"adegan": <scene number>, "klaim": "..."
 Use null for title or description when it is already accurate."""
 
 
+STRICT_SCENE_RULE = (
+    "ATURAN KETAT KESESUAIAN ADEGAN (ANTI SALAH SCENE): "
+    "Deskripsi 'gambar' di setiap adegan WAJIB menggambarkan objek utama dan lokasi spesifik yang sedang dibahas di 'narasi' adegan tersebut secara harfiah. "
+    "DILARANG memasukkan manusia, anak-anak, ruang tamu, kamar tidur, atau benda modern jika narasi sedang membahas sejarah, alam, kimia, hewan, atau arsitektur kuno."
+)
+
 def isi_aturan(topik, inti, ref):
     gv = os.environ.get("GAYA_VISUAL", "2d").lower()
     if gv == "3d":
         gi = "a 3D Pixar-style animated scene with expressive 3D characters, detailed environment, and cinematic lighting"
         gs = "stylized 3D Pixar-like animation render with rich textures and cinematic lighting"
     elif gv == "realistis":
-        gi = "a candid photorealistic photograph with real Indonesian people, natural environment, and 35mm lens lighting"
-        gs = "photorealistic live-action photography with natural lighting and realistic human details"
+        gi = "a candid real-life camera photograph (if people appear, show real Indonesian people in natural poses; for objects or places, show authentic real-world environments), natural daylight, 35mm photography (describe only real physical scenes; never mention CGI, 3D, render, or illustration)"
+        gs = "candid real-life DSLR photography with natural daylight and authentic physical textures"
     else:
         gi = "a FLAT 2D MOTION GRAPHIC illustration (vector icons, simple shapes, charts, infographic symbols; never a photo or 3D scene)"
         gs = "flat 2D vector motion graphic style with bold geometric shapes"
     nilai = {"topik": topik, "inti": inti, "ref": ref, "gaya_instruksi": gi, "gaya_singkat": gs}
-    return re.sub(r"\{(topik|inti|ref|gaya_instruksi|gaya_singkat)\}", lambda m: nilai[m.group(1)], ATURAN)
+    template = ATURAN_FILM if MODE_NASKAH == "film" else ATURAN
+    return re.sub(r"\{(topik|inti|ref|gaya_instruksi|gaya_singkat)\}", lambda m: nilai[m.group(1)], template)
 
 
 def json_dari(teks):
@@ -180,17 +220,32 @@ def periksa(teks):
             if not isinstance(a.get(k), str) or not a[k].strip():
                 raise ValueError(f"adegan {i} tanpa '{k}'")
             a[k] = re.sub(r"\s+", " ", a[k]).strip()
-        if len(str(a["label"]).split()) > 3:
-            raise ValueError(f"label adegan {i} lebih dari 3 kata")
+        if MODE_NASKAH == "film":
+            tokoh = str(a.get("tokoh") or ("Narator" if i == 1 else f"Tokoh_{i}")).strip()
+            if i == 1 and tokoh.lower() in ("narator", "narrator"):
+                tokoh = "Narator"
+            gender = str(a.get("gender") or "male").strip().lower()
+            if re.search(r"\b(?:nyai|putri|sekar|rantam|kanjeng\s+ibu|permaisuri|ratu|nenek|ibu|mbak|dayang|dewi|sari|laras|ayu|wanita|perempuan|woman|female|lady)\b", tokoh, re.I):
+                gender = "female"
+            elif re.search(r"\b(?:ki|ageng|raden|pangeran|arya|bagas|wiratama|dharma|prabu|patih|kakek|ayah|bapak|pak|mas|kang|gus|suryo|wiro|narator|narrator|empu|tumenggung|pria|laki|man|male)\b", tokoh, re.I):
+                gender = "male"
+            elif gender not in ("male", "female"):
+                gender = "female" if any(w in gender for w in ("wanita", "perempuan", "cewek", "woman", "girl")) else "male"
+            a["tokoh"] = re.sub(r"\s+", " ", tokoh)
+            a["gender"] = gender
+        if len(str(a["label"]).split()) > 4:
+            a["label"] = " ".join(str(a["label"]).split()[:4])
         n_words = len(str(a["narasi"]).split())
-        if not max(6, KATA_ADEGAN_MIN - 3) <= n_words <= KATA_ADEGAN_MAX + 4:
-            raise ValueError(f"narasi adegan {i} berisi {n_words} kata, batas {max(6, KATA_ADEGAN_MIN - 3)}-{KATA_ADEGAN_MAX + 4}")
+        min_w = 7 if MODE_NASKAH == "film" else max(6, KATA_ADEGAN_MIN - 3)
+        max_w = (KATA_ADEGAN_MAX + 25) if MODE_NASKAH == "film" else (KATA_ADEGAN_MAX + 15)
+        if not min_w <= n_words <= max_w:
+            raise ValueError(f"narasi adegan {i} berisi {n_words} kata, batas {min_w}-{max_w}")
     for k in ("judul", "judul_youtube", "deskripsi_youtube", "gaya"):
         if not isinstance(d.get(k), str) or not d[k].strip():
             raise ValueError(f"tanpa '{k}'")
         d[k] = re.sub(r"\s+", " ", d[k]).strip()
-    if len(str(d["judul"]).split()) > 4:
-        raise ValueError("judul pembuka lebih dari 4 kata")
+    if len(str(d["judul"]).split()) > 6:
+        d["judul"] = " ".join(str(d["judul"]).split()[:6])
     if len(str(d["judul_youtube"])) > 100:
         raise ValueError("judul YouTube lebih dari 100 karakter")
     if len(str(d["deskripsi_youtube"])) > 5000:
@@ -210,8 +265,28 @@ def periksa(teks):
     if any(not str(tag).strip() or len(str(tag).strip()) > 100 for tag in d["tag"]):
         raise ValueError("tag YouTube kosong atau lebih dari 100 karakter")
     total_kata = sum(len(str(a["narasi"]).split()) for a in adg)
-    if not KATA_MIN <= total_kata <= KATA_MAX:
-        raise ValueError(f"total narasi {total_kata} kata, target {KATA_MIN}-{KATA_MAX} untuk sekitar {DURASI_TARGET} detik")
+    tot_min = int(KATA_MIN * 0.85) if MODE_NASKAH == "film" else KATA_MIN
+    tot_max = int(KATA_MAX * 1.60) if MODE_NASKAH == "film" else int(KATA_MAX * 1.45)
+    if not tot_min <= total_kata <= tot_max:
+        raise ValueError(f"total narasi {total_kata} kata, target {tot_min}-{tot_max} untuk sekitar {DURASI_TARGET} detik")
+    if os.environ.get("GAYA_VISUAL", "2d").lower() == "realistis":
+        # Strip negated style disclaimers first so "no 3D" is not rewritten to "no real-life", then strip stray CGI/3D tokens.
+        neg_style = re.compile(
+            r"\b(?:no|not|never|without)\s+(?:a\s+|any\s+)?(?:3d|pixar|cartoon|illustration|illustrative|cgi|anime|stylized|render|rendered|vector|digital\s+art)\b",
+            re.I,
+        )
+        bad_words = re.compile(
+            r"\b(?:3d|pixar|cartoon|illustration|illustrative|cgi|anime|stylized|render|rendered|vector|animated|digital\s+art|unreal\s+engine|octane)\b",
+            re.I,
+        )
+        for target in (d, *d["adegan"]):
+            key = "gaya" if target is d else "gambar"
+            repl = "real-life" if key == "gambar" else "realistic"
+            txt = neg_style.sub("", target[key])
+            txt = bad_words.sub(repl, txt)
+            txt = re.sub(rf"\b({repl})(?:\s+\1)+\b", r"\1", txt, flags=re.I)
+            txt = re.sub(r"\s*,\s*,+", ",", txt)
+            target[key] = re.sub(r"\s{2,}", " ", txt).strip(" ,.")
     return d
 
 
@@ -225,7 +300,7 @@ def cek_fakta(model, tok, d, inti, ref, out_dir):
     except Exception as e:                               # noqa: BLE001
         print(f"  cek fakta gagal dibaca ({e}), naskah dipakai apa adanya", flush=True)
         return
-    json.dump(hasil, open(os.path.join(out_dir, "cek_fakta.json"), "w"), indent=1, ensure_ascii=False)
+    json.dump(hasil, open(os.path.join(out_dir, "cek_fakta.json"), "w", encoding="utf-8"), indent=1, ensure_ascii=False)
     for p in hasil:
         i, baru = int(p.get("adegan", 0)), str(p.get("narasi", "")).strip()
         klaim = str(p.get("klaim", "")).lower()
@@ -248,30 +323,47 @@ def cek_fakta(model, tok, d, inti, ref, out_dir):
 def main():
     out_dir, topik = sys.argv[1], " ".join(sys.argv[2:]).strip()
     model, tok = Otak(), None
-    print(f"Otak: {PILIHAN[model.nama]}", flush=True)
-    inti, ref, sumber = riset(model, tok, topik, out_dir)
+    print(f"Otak: {PILIHAN[model.nama]} | mode: {MODE_NASKAH}", flush=True)
+    if MODE_NASKAH == "film":
+        inti, ref, sumber = topik, "", []
+        open(os.path.join(out_dir, "referensi.txt"), "w", encoding="utf-8").write("(mode film pendek - cerita fiksi)")
+    else:
+        inti, ref, sumber = riset(model, tok, topik, out_dir)
     prompt = isi_aturan(topik, inti, ref)
     for coba in range(1, 5):
         t = time.time()
-        raw = tanya(model, tok, prompt, 3000, temp=0.0 if coba == 1 else 0.4)
+        raw = tanya(model, tok, prompt, 7000, temp=0.0 if coba == 1 else 0.4)
         open(os.path.join(out_dir, f"naskah_mentah_{coba}.txt"), "w", encoding="utf-8").write(raw)
         try:
-            d = periksa(raw)
+            try:
+                d = periksa(raw)
+            except Exception as _e:
+                m_cnt = re.search(r"jumlah adegan (\d+), harus (\d+)", str(_e))
+                if m_cnt and int(m_cnt.group(1)) >= max(4, int(int(m_cnt.group(2)) * 0.75)):
+                    globals()["N"] = int(m_cnt.group(1))
+                    d = periksa(raw)
+                else:
+                    raise
         except Exception as e:                       # noqa: BLE001
             print(f"  percobaan {coba}: hasil belum rapi ({e}), {model.nama} memperbaiki ...", flush=True)
             prompt = (f"{isi_aturan(topik, inti, ref)}\n\n"
                       f"Your previous response failed this validation: {e}. Correct the response and return the complete JSON only.\n"
                       f"Previous response:\n{raw[:10000]}")
             continue
-        print(f"Naskah selesai dalam {time.time() - t:.0f} dtk (percobaan {coba}), cek fakta ...", flush=True)
-        cek_fakta(model, tok, d, inti, ref, out_dir)
+        if MODE_NASKAH == "film":
+            print(f"Naskah film selesai dalam {time.time() - t:.0f} dtk (percobaan {coba})", flush=True)
+        else:
+            print(f"Naskah selesai dalam {time.time() - t:.0f} dtk (percobaan {coba}), cek fakta ...", flush=True)
+            cek_fakta(model, tok, d, inti, ref, out_dir)
+        d["mode"] = MODE_NASKAH
         d["topik"] = topik
         d["sumber"] = sumber
         with open(os.path.join(out_dir, "naskah.json"), "w", encoding="utf-8") as f:
             json.dump(d, f, indent=1, ensure_ascii=False)
         print(f"\n  JUDUL : {d['judul_youtube']}\n  GAYA  : {d['gaya']}\n", flush=True)
         for i, a in enumerate(d["adegan"], 1):
-            print(f"  [{i}] {a['label']}\n      {a['narasi']}\n      gambar: {a['gambar']}\n      gerak : {a['gerak']}\n", flush=True)
+            spk = f" ({a['tokoh']} - {a['gender']})" if a.get("tokoh") else ""
+            print(f"  [{i}] {a['label']}{spk}\n      {a['narasi']}\n      gambar: {a['gambar']}\n      gerak : {a['gerak']}\n", flush=True)
         return
     sys.exit(f"{model.nama} gagal menghasilkan naskah yang valid setelah 4 percobaan")
 

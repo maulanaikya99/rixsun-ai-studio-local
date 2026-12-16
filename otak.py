@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """Otak (LLM) AI Studio Lokal: satu fungsi tanya() untuk terjemah.py dan konten/naskah.py.
 Pilihan disimpan di studio/otak.txt (atur lewat pilih_otak.sh), bisa ditimpa env OTAK=...:
-  gemma    = Gemma 3 12B lokal (gratis, offline, ±15 dtk muat model)
+  gemma    = Gemma 3 12B lokal (gratis, offline, ±15 dtk muat model; bahasa Indonesia paling rapi)
+  qwen     = Qwen3.5 9B lokal (gratis, offline, 2x lebih cepat muat & 2 GB lebih hemat; bahasa Indonesia kurang rapi)
   claude   = Claude Sonnet lewat Claude Code (`claude -p`, tanpa tool; memakai kuota langganan Claude)
   opus     = Claude Opus lewat Claude Code (paling pintar, kuota langganan lebih cepat habis)
   opencode = DeepSeek V4.1 Flash GRATIS dari OpenCode Zen (`opencode run`, ada batas pemakaian harian)
   genspark = DeepSeek V4.1 Flash lewat proxy Genspark yang dipakai OpenCode (key dari ~/.config/opencode/opencode.json)
   deepseek = DeepSeek V4.1 Flash lewat API DeepSeek langsung (key dari ~/.config/deepseek/api_key)
 Otak online yang gagal (kredit habis, offline) otomatis diganti Gemma agar proses tidak berhenti.
-Uji: otak.py tes [nama]"""
+Tugas terjemah (deskripsi -> prompt Inggris) boleh memakai otak lain: studio/otak_terjemah.txt (env OTAK_TERJEMAH),
+isi "sama" atau kosong = ikut otak.txt. Hasilnya bahasa Inggris, jadi Qwen yang ringan cocok di sini.
+Uji: otak.py tes [nama] | nama otak aktif: otak.py [terjemah]"""
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 STUDIO = os.path.dirname(os.path.abspath(__file__))
-GEMMA = os.path.join(os.path.dirname(STUDIO), "models", "gemma-3-12b-it-4bit")
+MODELS = os.path.join(os.path.dirname(STUDIO), "models")
+LOKAL = {"gemma": os.path.join(MODELS, "gemma-3-12b-it-4bit"), "qwen": os.path.join(MODELS, "qwen3.5-9b-mlx-4bit")}
 OPENCODE = shutil.which("opencode") or os.path.expanduser("~/.local/bin/opencode")
 OPENCODE_MODEL = "opencode/deepseek-v4.1-flash-free"
 CLAUDE = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
 PILIHAN = {
     "gemma": "Gemma 3 12B (lokal, gratis)",
+    "qwen": "Qwen3.5 9B (lokal, ringan & cepat)",
     "claude": "Claude Sonnet via Claude Code",
     "opus": "Claude Opus via Claude Code",
     "opencode": "DeepSeek V4.1 Flash gratis dari OpenCode",
@@ -26,13 +31,22 @@ PILIHAN = {
 }
 
 
-def dipilih():
-    nama = os.environ.get("OTAK", "").strip()
+def _baca(env, berkas):
+    nama = os.environ.get(env, "").strip()
     if not nama:
         try:
-            nama = open(os.path.join(STUDIO, "otak.txt")).read().strip()
+            nama = open(os.path.join(STUDIO, berkas)).read().strip()
         except OSError:
-            nama = "gemma"
+            nama = ""
+    return nama
+
+
+def dipilih(tugas="naskah"):
+    if tugas == "terjemah":
+        nama = _baca("OTAK_TERJEMAH", "otak_terjemah.txt")
+        if nama in PILIHAN:
+            return nama
+    nama = _baca("OTAK", "otak.txt")
     return nama if nama in PILIHAN else "gemma"
 
 
@@ -50,17 +64,20 @@ def _endpoint(nama):
 
 
 class Otak:
-    def __init__(self, nama=None):
-        self.nama = nama or dipilih()
-        self._gemma = None
-        if self.nama == "gemma":
-            self._muat_gemma()
+    def __init__(self, nama=None, tugas="naskah"):
+        self.nama = nama or dipilih(tugas)
+        self._lokal = None
+        if self.nama in LOKAL:
+            self._muat_lokal()
 
-    def _muat_gemma(self):
+    def _muat_lokal(self):
+        if not os.path.isdir(LOKAL[self.nama]):              # Qwen belum diunduh (mis. Mac lain) -> Gemma
+            log(f"!! {PILIHAN[self.nama]} belum terpasang, memakai Gemma")
+            self.nama = "gemma"
         from mlx_lm import load
         t = time.time()
-        self._gemma = load(GEMMA)
-        log(f"Gemma dimuat dalam {time.time() - t:.0f} dtk")
+        self._lokal = load(LOKAL[self.nama])
+        log(f"{self.nama.capitalize()} dimuat dalam {time.time() - t:.0f} dtk")
 
     def _opencode(self, isi, batas=600):
         """Satu pesan lewat `opencode run` di folder kosong, semua tool OpenCode ditolak (hanya menjawab teks).
@@ -134,18 +151,20 @@ class Otak:
         return teks
 
     def tanya(self, isi, max_tokens=1000, temp=0.0):
-        if self.nama != "gemma":
+        if self.nama not in LOKAL:
             try:
                 return self._online(isi, max_tokens, temp)
             except Exception as e:                       # noqa: BLE001
                 msg = e.read().decode(errors="replace")[:160] if hasattr(e, "read") else str(e)
                 log(f"!! {PILIHAN[self.nama]} gagal: {msg}\n!! beralih ke Gemma lokal")
                 self.nama = "gemma"
-                self._muat_gemma()
+                self._muat_lokal()
         from mlx_lm import generate
         from mlx_lm.sample_utils import make_sampler
-        model, tok = self._gemma
-        prompt = tok.apply_chat_template([{"role": "user", "content": isi}], add_generation_prompt=True, tokenize=False)
+        model, tok = self._lokal
+        # Qwen3.5 berpikir dulu secara bawaan (lambat, teks <think> ikut keluar) -> matikan
+        kw = {"enable_thinking": False} if self.nama == "qwen" else {}
+        prompt = tok.apply_chat_template([{"role": "user", "content": isi}], add_generation_prompt=True, tokenize=False, **kw)
         return generate(model, tok, prompt=prompt, max_tokens=max_tokens, verbose=False,
                         sampler=make_sampler(temp=temp, top_p=0.95))
 
@@ -154,7 +173,7 @@ def tes(nama):
     """Cek otak online tanpa jatuh ke Gemma. Keluar 0 bila berhasil."""
     t = time.time()
     try:
-        o = Otak.__new__(Otak); o.nama, o._gemma = nama, None
+        o = Otak.__new__(Otak); o.nama, o._lokal = nama, None
         jawab = o._online("Jawab satu kata saja: ibu kota Indonesia?", 50, 0.0)
         print(f"OK ({time.time() - t:.1f} dtk): {jawab[:80]}")
         return 0
@@ -167,5 +186,9 @@ def tes(nama):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "tes":
         n = sys.argv[2] if len(sys.argv) > 2 else dipilih()
-        sys.exit(0 if n == "gemma" else tes(n))
-    print(dipilih())
+        if n in LOKAL:
+            ada = os.path.isdir(LOKAL[n])
+            print("Siap dipakai, berjalan di Mac ini" if ada else f"GAGAL: model belum terpasang (No such file: {LOKAL[n]})")
+            sys.exit(0 if ada else 1)
+        sys.exit(tes(n))
+    print(dipilih(sys.argv[1] if len(sys.argv) > 1 else "naskah"))
